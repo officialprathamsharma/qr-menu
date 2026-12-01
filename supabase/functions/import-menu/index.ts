@@ -21,7 +21,7 @@ const cors = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Item = { name: string; category: string; price: number | null; description: string; veg: boolean | null; egg: boolean; image?: string; badges?: string[]; available?: boolean };
+type Item = { name: string; category: string; price: number | null; description: string; veg: boolean | null; egg: boolean; image?: string; badges?: string[]; available?: boolean; sizes?: { label: string; price: number }[] };
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
@@ -143,13 +143,19 @@ function addAirItem(it: any, category: string, items: Item[], seen: Set<string>)
   if (seen.has(key)) return;
   seen.add(key);
   let description = String(it.description || '').replace(/\s*\n\s*/g, ' · ').trim();
-  if (opts.length) description = [description, opts.map((o: any) => `${o.variation_name}${Number(o.variation_price) > 0 ? ` ₹${Number(o.variation_price)}` : ''}`).join(', ')].filter(Boolean).join(' · ');
+  // Size options with their own prices (500 g / 1 kg, Regular / Large) become real sizes guests pick from.
+  const sized = opts.filter((o: any) => Number(o.variation_price) > 0);
+  const sizes = sized.length >= 2 && new Set(sized.map((o: any) => String(o.variation_name).trim().toLowerCase())).size === sized.length
+    ? sized.map((o: any) => ({ label: String(o.variation_name).trim(), price: Number(o.variation_price) })).sort((a: any, b: any) => a.price - b.price)
+    : null;
+  if (opts.length && !sizes) description = [description, opts.map((o: any) => `${o.variation_name}${Number(o.variation_price) > 0 ? ` ₹${Number(o.variation_price)}` : ''}`).join(', ')].filter(Boolean).join(' · ');
   const type = String(it.item_type || '').toUpperCase();
   const tag = String(it.special_tags || '').trim();
   items.push({
     name,
     category: category || 'Menu',
-    price,
+    price: sizes ? sizes[0].price : price,
+    ...(sizes ? { sizes } : {}),
     description,
     veg: /^(VEGETARIAN|VEGAN)$/.test(type) ? true : /EGG|NON/.test(type) ? false : null,
     egg: /EGG/.test(type),

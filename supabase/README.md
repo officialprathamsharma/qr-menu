@@ -107,6 +107,13 @@ file). It only fetches Zomato, AirMenus, EazyDiner and Swiggy Dineout pages.
 - Only import a restaurant's listing with that restaurant's permission, and expect these sites to change their pages
   or block requests now and then; the spreadsheet import always works.
 
+**Sizes** (500 g / 1 kg, Small / Large, Regular / Big): a dish can have `sizes: [{ label, price, available? }]`.
+Guests see “from ₹…”, tap Add, and pick a size; the cart, WhatsApp message and table order show it. The dashboard's
+item editor has a Sizes block, and **Items → Combine sizes** finds entries that are one dish in different sizes
+(“Cake (500 g)”, “Cake (1 kg)”, “Cupcake” / “Cupcake (Big)”, also across sub-categories of one section) and merges
+them. Imports do this automatically, a spreadsheet **Size** column is understood, and AirMenus size options come in
+as sizes. Table orders price sizes on the server: run [`sizes.sql`](sizes.sql) once (it replaces `place_order`).
+
 Spreadsheet and link imports: an item without a veg/non-veg mark is imported as veg, and no prep time is guessed
 (guests only see a prep time the restaurant gave).
 

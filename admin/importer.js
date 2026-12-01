@@ -33,6 +33,7 @@ const FIELDS = {
   allergens: ['allergens', 'contains', 'allergy'],
   available: ['available', 'availability', 'in stock', 'status', 'stock'],
   vegan: ['vegan'],
+  size: ['size', 'sizes', 'variant', 'variation', 'portion', 'weight', 'serving'],
   gf: ['gluten free', 'gf'],
 };
 
@@ -114,8 +115,11 @@ export function rowsToItems(rows) {
   const items = [];
   let lastCategory = '';
   for (const r of rows) {
-    const name = get(r, 'name');
+    let name = get(r, 'name');
     if (!name) continue;
+    // A Size column ("500 g", "Large") goes into the name; rows of the same dish are combined into one dish with sizes.
+    const size = get(r, 'size');
+    if (size && !name.toLowerCase().includes(size.toLowerCase())) name = `${name} (${size})`;
     const category = get(r, 'category') || lastCategory || 'Menu';
     lastCategory = category;
     const diet = parseDiet(get(r, 'diet'));
@@ -192,6 +196,7 @@ export function applyImport(menu, items, { replace = false, slugify }) {
     if (existing) {
       // Re-importing a sheet updates what the sheet says and keeps photos, videos and stories added since.
       if (it.price != null) existing.price = it.price;
+      if (it.sizes?.length) existing.sizes = it.sizes;
       if (it.description) existing.description = it.description;
       if (it.veg != null) existing.diet = { ...existing.diet, veg: it.veg, egg: it.egg, vegan: it.vegan || existing.diet?.vegan };
       else if (existing.diet?.veg == null) existing.diet = { ...existing.diet, veg: true }; // unmarked stays veg
@@ -211,6 +216,7 @@ export function applyImport(menu, items, { replace = false, slugify }) {
       name: it.name,
       category: cat.match,
       price: it.price ?? 0,
+      ...(it.sizes?.length ? { sizes: it.sizes } : {}),
       ...(it.prepTime > 0 ? { prepTime: it.prepTime } : {}), // no guessed time: guests only see one the restaurant gave
       image: it.image || '',
       ...(it.video ? { video: it.video } : {}),

@@ -605,7 +605,7 @@ function bestSellersHtml() {
           ${mediaHtml(d, 'top-media')}
           <span class="top-text">
             <span class="top-name">${vegMark(d)}<button type="button" class="name-btn">${esc(d.name)}</button></span>
-            <span class="top-meta"><span class="price">${esc(fmtPrice(d.price))}</span>${esc(ctx.categoryLabel(d))}</span>
+            <span class="top-meta"><span class="price">${esc(priceText(d))}</span>${esc(ctx.categoryLabel(d))}</span>
           </span>
           ${addControl(d) || `<span class="top-go" aria-hidden="true">${icons.arrow}</span>`}
         </li>`).join('')}
@@ -892,7 +892,7 @@ function featureCard(d, i) {
       <div class="feature-body overlay">
         ${d.badges.length ? `<div class="badges-inline">${d.badges.slice(0, 1).map(badgeHtml).join('')}</div>` : ''}
         <h3>${vegMark(d)}<button type="button" class="name-btn">${esc(d.name)}</button></h3>
-        <div class="story-foot"><span class="price">${esc(fmtPrice(d.price))}</span>${d.prepTime ? `<span class="pill">${icons.clock}${d.prepTime} min</span>` : ''}${addControl(d)}</div>
+        <div class="story-foot"><span class="price">${esc(priceText(d))}</span>${d.prepTime ? `<span class="pill">${icons.clock}${d.prepTime} min</span>` : ''}${addControl(d)}</div>
       </div>
     </article>`;
 }
@@ -940,7 +940,7 @@ function renderHero(show) {
         <p class="eyebrow">${esc(data.hero?.label || 'Tonight’s spotlight')}</p>
         <h2 class="hero-title">${vegMark(d)}<button type="button" class="name-btn">${esc(d.name)}</button></h2>
         ${d.description ? `<p class="hero-desc">${esc(d.description)}</p>` : ''}
-        <div class="hero-foot"><span class="price">${esc(fmtPrice(d.price))}</span>${pills(d)}${addControl(d)}</div>
+        <div class="hero-foot"><span class="price">${esc(priceText(d))}</span>${pills(d)}${addControl(d)}</div>
       </div>
     </article>`;
 }
@@ -962,7 +962,7 @@ function wideCard(d) {
         ${d.badges.length ? `<div class="badges">${d.badges.slice(0, 2).map(badgeHtml).join('')}</div>` : ''}
         <div class="wide-title">
           <h3>${vegMark(d)}<button type="button" class="name-btn">${esc(d.name)}</button></h3>
-          <span class="price">${esc(fmtPrice(d.price))}</span>
+          <span class="price">${esc(priceText(d))}</span>
         </div>
       </div>
       <div class="feature-body">
@@ -981,7 +981,7 @@ function rowCard(d) {
         ${badge ? `<p class="row-badge">${esc(badgeLabel(badge))}</p>` : ''}
         <h3>${vegMark(d)}<button type="button" class="name-btn">${esc(d.name)}</button></h3>
         <p class="desc">${esc(d.description)}</p>
-        <div class="row-foot"><span class="price">${esc(fmtPrice(d.price))}</span>${pills(d)}</div>
+        <div class="row-foot"><span class="price">${esc(priceText(d))}</span>${pills(d)}</div>
       </div>
       ${media || canOrder() ? `<div class="row-side">${media ? mediaHtml(d, 'row-media') : ''}${addControl(d)}</div>` : ''}
     </article>`;
@@ -991,6 +991,8 @@ function onFeedClick(e) {
   const t = e.target;
   const add = t.closest('[data-add]');
   if (add) return onAddClick(e, add);
+  const pick = t.closest('[data-pick]');
+  if (pick) { e.stopPropagation(); return openDish(pick.dataset.pick); }
   const cat = t.closest('[data-cat]');
   if (cat) return toggleCategory(cat.dataset.cat);
   const jump = t.closest('[data-jump]');
@@ -1274,6 +1276,8 @@ function bindSheet() {
     if (pair) return openDish(pair.dataset.open, true);
     const add = e.target.closest('[data-add]');
     if (add) return onAddClick(e, add);
+    const pick = e.target.closest('[data-pick]');
+    if (pick) return openDish(pick.dataset.pick, true);
     if (e.target.closest('#place-order')) return placeOrder();
     if (e.target.closest('#wa-send')) return sendWhatsApp();
     const payPick = e.target.closest('input[name=g-pay]');
@@ -1413,15 +1417,16 @@ function dishHtml(d) {
     </div>
     <div class="sheet-body">
       ${cat ? `<p class="eyebrow">${esc(label(cat))}</p>` : ''}
-      <div class="title-row"><h2 id="sheet-title">${esc(d.name)}</h2><span class="price">${esc(fmtPrice(d.price))}</span></div>
+      <div class="title-row"><h2 id="sheet-title">${esc(d.name)}</h2><span class="price">${esc(priceText(d))}</span></div>
       <div class="facts">${facts.join('')}</div>
+      ${sizesHtml(d)}
       <p class="lead">${esc(d.description)}</p>
       ${d.story ? `<h4>The story</h4><p class="story">${esc(d.story)}</p>` : ''}
       ${d.chefNote ? `<blockquote>“${esc(d.chefNote)}”<cite>— ${esc(data.chef || 'The Chef')}</cite></blockquote>` : ''}
       ${pairings ? `<h4>Goes well with</h4><ul class="pairings">${pairings}</ul>` : ''}
       ${d.allergens?.length ? `<p class="allergens">Contains: ${esc(d.allergens.join(', '))}. Please tell our team about any allergies.</p>` : ''}
     </div>
-    ${canOrder() && !soldOut(d) ? `<div class="sheet-add">${addControl(d, true)}</div>` : ''}`;
+    ${canOrder() && !soldOut(d) && !hasSizes(d) ? `<div class="sheet-add">${addControl(d, true)}</div>` : ''}`;
 }
 
 /* ==========================================================
@@ -1431,7 +1436,27 @@ function dishHtml(d) {
      which re-prices every item from the published menu on the server.
    - After ordering, the guest can follow the status (Received → Preparing → Ready).
    ========================================================== */
-const cart = new Map(); // dishId -> qty
+const cart = new Map(); // key -> qty; key is the dish id, or "id::size" for a dish with sizes
+const SIZE_SEP = '::';
+const hasSizes = (d) => Array.isArray(d?.sizes) && d.sizes.length > 0;
+const keyFor = (d, size) => (size ? `${d.id}${SIZE_SEP}${size}` : d.id);
+/** Cart line for a key: { d, key, size, price, out } or null if it's no longer on the menu. */
+function lineOf(key) {
+  const i = key.indexOf(SIZE_SEP);
+  const d = byId(i < 0 ? key : key.slice(0, i));
+  const size = i < 0 ? '' : key.slice(i + SIZE_SEP.length);
+  if (!d) return null;
+  if (hasSizes(d)) {
+    const sz = d.sizes.find((x) => x.label === size);
+    return sz ? { d, key, size, price: Number(sz.price) || 0, out: sz.available === false } : null;
+  }
+  return size ? null : { d, key, size: '', price: Number(d.price) || 0, out: false };
+}
+const dishQty = (d) => [...cart].reduce((n, [k, q]) => n + (lineOf(k)?.d === d ? q : 0), 0);
+function priceText(d) {
+  if (!hasSizes(d) || d.sizes.length < 2) return fmtPrice(hasSizes(d) ? d.sizes[0].price : d.price);
+  return `from ${fmtPrice(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))}`;
+}
 const canTableOrder = () => Boolean(data?.ordering?.enabled) && menuSource === 'supabase' && supabaseEnabled();
 // WhatsApp Ordering (e.g. cloud kitchens), switched on by NomNom: the cart is sent to the restaurant on WhatsApp.
 const waCfg = () => data?.whatsappOrdering || {};
@@ -1443,36 +1468,72 @@ const canOrder = () => Boolean(orderMode()) && !ordersPaused();
 const cartKey = `cart:${slug}`;
 const lastKey = `order:${slug}`;
 const cartCount = () => [...cart.values()].reduce((a, b) => a + b, 0);
-const cartTotal = () => [...cart].reduce((sum, [id, q]) => sum + (byId(id)?.price || 0) * q, 0);
+const cartTotal = () => [...cart].reduce((sum, [k, q]) => sum + (lineOf(k)?.price || 0) * q, 0);
+const cartLines = () => [...cart].map(([k, q]) => ({ ...lineOf(k), q })).filter((x) => x.d);
 
 function loadCart() {
   try {
     const saved = JSON.parse(pref.get(cartKey) || '{}');
-    for (const [id, q] of Object.entries(saved)) if (byId(id) && !soldOut(byId(id)) && q > 0) cart.set(id, Math.min(20, q));
+    for (const [k, q] of Object.entries(saved)) { const l = lineOf(k); if (l && !l.out && !soldOut(l.d) && q > 0) cart.set(k, Math.min(20, q)); }
   } catch { /* ignore */ }
 }
 function saveCart() { pref.set(cartKey, JSON.stringify(Object.fromEntries(cart))); }
 
-function addControl(d, big = false) {
+function addControl(d, big = false, size) {
   if (!canOrder() || soldOut(d)) return '';
-  const q = cart.get(d.id) || 0;
+  // A dish with sizes: cards get a "choose a size" button that opens the dish; each size row gets its own control.
+  if (hasSizes(d) && size === undefined) {
+    if (big) return '';
+    const n = dishQty(d);
+    return `<span class="add pick${n ? ' has' : ''}" data-pick="${esc(d.id)}"><button type="button" class="add-first" aria-label="Choose a size of ${esc(d.name)}">${n ? `${n} added` : 'Add'}</button></span>`;
+  }
+  const key = keyFor(d, size);
+  const label = size ? `${d.name}, ${size}` : d.name;
+  const q = cart.get(key) || 0;
+  const price = size ? lineOf(key)?.price : d.price;
   const inner = q
-    ? `<button type="button" data-act="dec" aria-label="Remove one ${esc(d.name)}">−</button><span aria-live="polite">${q}</span><button type="button" data-act="inc" aria-label="Add one more ${esc(d.name)}">+</button>`
-    : `<button type="button" data-act="inc" class="add-first" aria-label="Add ${esc(d.name)} to your order">${big ? `Add to order · ${esc(fmtPrice(d.price))}` : 'Add'}</button>`;
-  return `<span class="add${q ? ' has' : ''}${big ? ' big' : ''}" data-add="${esc(d.id)}">${inner}</span>`;
+    ? `<button type="button" data-act="dec" aria-label="Remove one ${esc(label)}">−</button><span aria-live="polite">${q}</span><button type="button" data-act="inc" aria-label="Add one more ${esc(label)}">+</button>`
+    : `<button type="button" data-act="inc" class="add-first" aria-label="Add ${esc(label)} to your order">${big ? `Add to order · ${esc(fmtPrice(price))}` : 'Add'}</button>`;
+  return `<span class="add${q ? ' has' : ''}${big ? ' big' : ''}" data-add="${esc(key)}">${inner}</span>`;
+}
+/** Re-draw every add control for one dish (all its sizes and its "choose a size" buttons). */
+function refreshAddControls(d) {
+  for (const ctl of $$('[data-add]')) {
+    const l = lineOf(ctl.dataset.add);
+    if (l?.d === d) ctl.outerHTML = addControl(d, ctl.classList.contains('big'), l.size || undefined);
+  }
+  for (const ctl of $$(`[data-pick="${CSS.escape(d.id)}"]`)) ctl.outerHTML = addControl(d);
+}
+function refreshAllAddControls() {
+  for (const ctl of $$('[data-add]')) { const l = lineOf(ctl.dataset.add); if (l) ctl.outerHTML = addControl(l.d, ctl.classList.contains('big'), l.size || undefined); }
+  for (const ctl of $$('[data-pick]')) { const d = byId(ctl.dataset.pick); if (d) ctl.outerHTML = addControl(d); }
+}
+function sizesHtml(d) {
+  if (!hasSizes(d)) return '';
+  const order = canOrder() && !soldOut(d);
+  return `
+      <div class="sizes" role="group" aria-label="Sizes">
+        <p class="sizes-h">${order ? 'Choose a size' : 'Sizes'}</p>
+        ${d.sizes.map((x) => `
+        <div class="size-row${x.available === false ? ' out' : ''}">
+          <span class="sz-l">${esc(x.label)}</span><span class="sz-p">${esc(fmtPrice(x.price))}</span>
+          ${x.available === false ? '<span class="sz-out">Sold out</span>' : order ? addControl(d, false, x.label) : ''}
+        </div>`).join('')}
+      </div>`;
 }
 
 function onAddClick(e, el) {
   e.stopPropagation();
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
-  const id = el.dataset.add;
-  const q = (cart.get(id) || 0) + (btn.dataset.act === 'inc' ? 1 : -1);
-  if (q <= 0) cart.delete(id);
-  else cart.set(id, Math.min(20, q));
+  const key = el.dataset.add;
+  const line = lineOf(key);
+  if (!line) return;
+  const q = (cart.get(key) || 0) + (btn.dataset.act === 'inc' ? 1 : -1);
+  if (q <= 0) cart.delete(key);
+  else cart.set(key, Math.min(20, q));
   saveCart();
-  const d = byId(id);
-  for (const ctl of $$(`[data-add="${CSS.escape(id)}"]`)) ctl.outerHTML = addControl(d, ctl.classList.contains('big'));
+  refreshAddControls(line.d);
   if ($('#sheet').dataset.kind === 'cart' && state.sheetOpen) refreshCartSheet();
   syncCartBar();
 }
@@ -1514,14 +1575,14 @@ function syncCartBar() {
 }
 
 function cartHtml() {
-  const lines = [...cart].map(([id, q]) => ({ d: byId(id), q })).filter((x) => x.d);
+  const lines = cartLines();
   if (!lines.length) return `<div class="sheet-body cart"><h2 id="sheet-title">Your order</h2><p class="muted">Your order is empty. Tap <b>Add</b> on any item.</p></div>`;
   if (orderMode() === 'wa') return waCartHtml(lines);
   return `
     <div class="sheet-body cart">
       <h2 id="sheet-title">Your order</h2>
-      <ul class="cart-lines">${lines.map(({ d, q }) => `
-        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}</span>${addControl(d)}<span class="cl-price">${esc(fmtPrice(d.price * q))}</span></li>`).join('')}
+      <ul class="cart-lines">${lines.map(({ d, q, size, price }) => `
+        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}</span>${addControl(d, false, size || undefined)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(cartTotal()))}</strong></div>
       <label class="cart-field">Notes for the kitchen <small>(optional)</small>
@@ -1620,8 +1681,8 @@ function waCartHtml(lines) {
   return `
     <div class="sheet-body cart wa">
       <h2 id="sheet-title">Your order</h2>
-      <ul class="cart-lines">${lines.map(({ d, q }) => `
-        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}</span>${addControl(d)}<span class="cl-price">${esc(fmtPrice(d.price * q))}</span></li>`).join('')}
+      <ul class="cart-lines">${lines.map(({ d, q, size, price }) => `
+        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}</span>${addControl(d, false, size || undefined)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(total))}</strong></div>
       ${w.note ? `<p class="cart-note">${esc(w.note)}</p>` : ''}
@@ -1656,7 +1717,7 @@ function sendWhatsApp() {
   if (digits.length !== 10) return fail('Please enter a 10-digit phone number.', '#g-phone');
   if (address.length < 8) return fail('Please enter your full delivery address.', '#g-address');
   err.textContent = '';
-  const lines = [...cart].map(([id, q]) => ({ d: byId(id), q })).filter((x) => x.d);
+  const lines = cartLines();
   const total = cartTotal();
   const pay = hasPay() ? (g.pay || 'upi') : 'cod';
   const note = ($('#order-note')?.value || '').trim();
@@ -1664,7 +1725,7 @@ function sendWhatsApp() {
   const text = [
     `Hi ${data.name}! I'd like to order:`,
     '',
-    ...lines.map(({ d, q }) => `${q} × ${d.name} (${rupees(d.price * q)})`),
+    ...lines.map(({ d, q, size, price }) => `${q} × ${d.name}${size ? ` (${size})` : ''}: ${rupees(price * q)}`),
     '',
     `*Total: ${rupees(total)}*`,
     '',
@@ -1681,7 +1742,7 @@ function sendWhatsApp() {
   saveCart();
   state.orderNote = '';
   state.orderRef = null;
-  $$('[data-add]').forEach((ctl) => { ctl.outerHTML = addControl(byId(ctl.dataset.add), ctl.classList.contains('big')); });
+  refreshAllAddControls();
   syncCartBar();
   openSheet(`
     <div class="sheet-body order-status wa-sent">
@@ -1708,7 +1769,7 @@ async function placeOrder() {
     const { data: res, error } = await sb.rpc('place_order', {
       p_slug: slug,
       p_table: table,
-      p_items: [...cart].map(([id, qty]) => ({ id, qty })),
+      p_items: cartLines().map(({ d, size, q }) => ({ id: d.id, qty: q, ...(size ? { size } : {}) })),
       p_note: $('#order-note')?.value || null,
     });
     if (error) throw new Error(error.message.replace(/^.*?:\s*/, '') || 'Could not send your order.');
@@ -1716,7 +1777,7 @@ async function placeOrder() {
     cart.clear();
     saveCart();
     state.orderNote = '';
-    $$('[data-add]').forEach((ctl) => { ctl.outerHTML = addControl(byId(ctl.dataset.add), ctl.classList.contains('big')); });
+    refreshAllAddControls();
     syncCartBar();
     openOrderStatus(true);
   } catch (e) {

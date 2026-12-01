@@ -14,6 +14,7 @@ import { makePhotoSet, compressVideo, canCompressVideo, videoDuration, MAX_VIDEO
 import { CONFIG } from '../assets/js/config.js';
 import { renderPartners, partnerFor, invite, setPartnerCtx } from './partners.js';
 import { confirmDialog, openDialog } from './dialog.js';
+import { findSizeGroups, mergeSizeGroups } from '../assets/js/sizes.js';
 
 const root = document.getElementById('admin');
 const $ = (s, el = document) => el.querySelector(s);
@@ -728,13 +729,18 @@ function openImport() {
     if (!pending?.length) return;
     const replace = $('input[name=imp-mode]:checked', drawer).value === 'replace';
     if (replace && menu.dishes.length && !confirm(`Replace all ${menu.dishes.length} current items with ${pending.length} imported items?`)) return;
+    const before = new Set(menu.dishes.map((x) => x.id));
     const stats = applyImport(menu, pending, { replace, slugify });
+    // One dish listed in several sizes ("Cake (500 g)", "Cake (1 kg)") becomes one item with sizes.
+    const fresh = findSizeGroups(menu.dishes).filter((g) => g.members.every((m) => replace || !before.has(m.id)));
+    const merged = mergeSizeGroups(menu, fresh);
+    if (merged) stats.added -= merged;
     close();
     view = 'items';
     itemCat = 'all';
     renderApp();
     setDirty(true);
-    const summary = `Imported: ${stats.added} added${stats.updated ? `, ${stats.updated} updated` : ''}${stats.newCategories ? `, ${stats.newCategories} new categories` : ''}.`;
+    const summary = `Imported: ${stats.added} added${stats.updated ? `, ${stats.updated} updated` : ''}${stats.newCategories ? `, ${stats.newCategories} new categories` : ''}${fresh.length ? `, ${fresh.length} dishes with sizes combined` : ''}.`;
     if (!menu.dishes.some(isListingPhoto)) return toast(`${summary} Review, then Save & publish.`);
     toast(`${summary} Copying photos…`);
     const { copied, failed } = await copyListingPhotos((done, total) => toast(`Copying photos ${done}/${total}…`));
@@ -806,6 +812,7 @@ function renderItems() {
         <option value="all">All categories</option>
         ${cats.map((c) => `<option value="${esc(c.match)}" ${itemCat === c.match ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
       </select>
+      ${findSizeGroups(menu.dishes).length ? `<button class="btn ghost" id="combine-sizes" title="Items that are one dish in different sizes">Combine sizes (${findSizeGroups(menu.dishes).length})</button>` : ''}
       <button class="btn ghost" id="import-items">${I.upload}Import</button>
       <button class="btn" id="add-item">${I.plus}Add item</button>
     </div>
@@ -819,6 +826,7 @@ function renderItems() {
   $('#item-cat').onchange = (e) => { itemCat = e.target.value; renderItemLists(); };
   $('#add-item').onclick = () => openEditor(null);
   $('#import-items').onclick = openImport;
+  $('#combine-sizes')?.addEventListener('click', openCombineSizes);
   $('#item-lists').addEventListener('click', onItemListClick);
   $('#item-lists').addEventListener('change', onItemListChange);
   renderItemLists();
@@ -848,7 +856,7 @@ function itemRow(d, siblings) {
       ${d.image ? `<img class="thumb" data-media="${esc(d.image)}" alt="">` : '<div class="thumb missing">No photo</div>'}
       <div class="item-main">
         <div class="item-name"><span class="vnv ${vegKind(d)}" aria-hidden="true"></span>${esc(d.name)}</div>
-        <div class="item-sub">${fmt(d.price)}${d.prepTime ? ` · ${d.prepTime} min` : ''}
+        <div class="item-sub">${d.sizes?.length > 1 ? `from ${fmt(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))} · ${d.sizes.map((x) => esc(x.label)).join(' / ')}` : fmt(d.price)}${d.prepTime ? ` · ${d.prepTime} min` : ''}
           ${d.video ? `<span class="tag vid">${I.video}Video</span>` : ''}${badges}</div>
       </div>
       <div class="tools">
@@ -947,9 +955,14 @@ function openEditor(dish) {
         <legend>Details</legend>
         <label class="field">Name *<input name="name" required maxlength="80" value="${esc(d.name)}"></label>
         <div class="grid-3">
-          <label class="field">Price (${esc(menu.currency || 'INR')}) *<input name="price" type="number" min="0" step="1" required value="${esc(d.price)}"></label>
+          <label class="field">Price (${esc(menu.currency || 'INR')}) *<input name="price" type="number" min="0" step="1" value="${esc(d.price)}" ${d.sizes?.length ? 'disabled title="Set by the sizes below"' : ''}></label>
           <label class="field">Prep time (min)<input name="prepTime" type="number" min="0" max="180" value="${esc(d.prepTime ?? '')}"></label>
           <label class="field">Calories<input name="kcal" type="number" min="0" max="5000" value="${esc(d.kcal ?? '')}"></label>
+        </div>
+        <div class="sizes-ed">
+          <div class="sizes-ed-h"><b>Sizes</b> <small>Optional: e.g. 500 g / 1 kg, Small / Large. Guests pick one when they add it.</small></div>
+          <div id="sizes-rows"></div>
+          <button type="button" class="btn ghost sm" id="size-add">+ Add a size</button>
         </div>
         <label class="field">Category *
           <select name="category" required>${cats.map((c) => `<option value="${esc(c.match)}" ${c.match === d.category ? 'selected' : ''}>${esc(c.label)}${c.group ? ` (${esc(menu.groups.find((g) => g.id === c.group)?.label || c.group)})` : ''}</option>`).join('')}</select>
@@ -1123,14 +1136,55 @@ function openEditor(dish) {
   $('#frame', drawer).onclick = useFrame;
   $('#video-remove', drawer).onclick = () => { delete d.video; refreshVideo(); };
 
+  // ---- Sizes ----
+  let sizes = structuredClone(d.sizes || []);
+  const drawSizes = () => {
+    $('#sizes-rows', drawer).innerHTML = sizes.map((s, i) => `
+      <div class="size-ed-row" data-i="${i}">
+        <input class="input" data-sz="label" placeholder="e.g. 500 g" maxlength="30" value="${esc(s.label)}" aria-label="Size ${i + 1} name">
+        <input class="input" data-sz="price" type="number" min="0" step="1" placeholder="Price" value="${esc(s.price ?? '')}" aria-label="Size ${i + 1} price">
+        <label class="check"><input type="checkbox" data-sz="available" ${s.available === false ? '' : 'checked'}>Available</label>
+        <button type="button" class="icon-btn" data-sz-del aria-label="Remove size ${i + 1}">×</button>
+      </div>`).join('');
+    const priceInput = $('#ed', drawer).price;
+    priceInput.disabled = sizes.length > 0;
+    priceInput.title = sizes.length ? 'Set by the sizes below' : '';
+  };
+  drawSizes();
+  $('#size-add', drawer).onclick = () => {
+    if (!sizes.length && Number($('#ed', drawer).price.value) > 0) sizes.push({ label: '', price: Number($('#ed', drawer).price.value) });
+    sizes.push({ label: '', price: '' });
+    drawSizes();
+    $$('#sizes-rows [data-sz=label]', drawer).find((x) => !x.value)?.focus();
+  };
+  $('#sizes-rows', drawer).addEventListener('input', (e) => {
+    const row = e.target.closest('[data-i]');
+    if (!row) return;
+    const s = sizes[Number(row.dataset.i)];
+    const k = e.target.dataset.sz;
+    if (k === 'label') s.label = e.target.value;
+    if (k === 'price') s.price = e.target.value === '' ? '' : Number(e.target.value);
+    if (k === 'available') s.available = e.target.checked;
+  });
+  $('#sizes-rows', drawer).addEventListener('click', (e) => {
+    const del = e.target.closest('[data-sz-del]');
+    if (!del) return;
+    sizes.splice(Number(del.closest('[data-i]').dataset.i), 1);
+    drawSizes();
+  });
+
   // ---- Footer ----
   $('[data-done]', drawer).onclick = () => {
     const form = $('#ed', drawer);
     const f = new FormData(form);
     const name = String(f.get('name') || '').trim();
-    const price = Number(f.get('price'));
+    const cleanSizes = sizes.map((s) => ({ label: String(s.label || '').trim(), price: s.price, available: s.available }))
+      .filter((s) => s.label || s.price !== '');
+    if (cleanSizes.some((s) => !s.label || !(Number(s.price) >= 0) || s.price === '')) return toast('Each size needs a name and a price.', true);
+    if (new Set(cleanSizes.map((s) => s.label.toLowerCase())).size !== cleanSizes.length) return toast('Two sizes have the same name.', true);
+    const price = cleanSizes.length ? Math.min(...cleanSizes.map((s) => Number(s.price))) : Number(form.price.value);
     if (!name) { form.name.focus(); return toast('Please give the item a name.', true); }
-    if (!(price >= 0) || f.get('price') === '') { form.price.focus(); return toast('Please enter a price.', true); }
+    if (!cleanSizes.length && (!(price >= 0) || form.price.value === '')) { form.price.focus(); return toast('Please enter a price.', true); }
     if (!f.get('category')) return toast('Please choose a category (add one under Categories).', true);
     const num = (k) => (f.get(k) === '' || f.get(k) == null ? undefined : Number(f.get(k)));
     const kind = f.get('vegKind');
@@ -1147,6 +1201,8 @@ function openEditor(dish) {
       story: String(f.get('story') || '').trim() || undefined,
       chefNote: String(f.get('chefNote') || '').trim() || undefined,
     });
+    if (cleanSizes.length) d.sizes = cleanSizes.map((s) => ({ label: s.label, price: Number(s.price), ...(s.available === false ? { available: false } : {}) }));
+    else delete d.sizes;
     if (editing.isNew) {
       let id = slugify(name);
       let n = 2;
@@ -1823,3 +1879,31 @@ function cleanInstagram(v) {
 }
 
 boot().catch((err) => fatal(`Something went wrong: ${err.message || err}`));
+
+/* ---------- Combine sizes: items that are one dish in different sizes become one item with sizes ---------- */
+async function openCombineSizes() {
+  const groups = findSizeGroups(menu.dishes);
+  if (!groups.length) return toast('No items to combine.');
+  let chosen = [];
+  const v = await openDialog({
+    title: `Combine ${groups.length} dishes with sizes?`,
+    wide: true,
+    body: `<p class="hint">Each group becomes one item; guests pick the size when they add it. The menu gets shorter and
+      photos, videos and highlights are kept. Untick any that aren't the same dish.</p>
+      <div class="combine-list">${groups.map((g, i) => `
+        <label class="combine-row"><input type="checkbox" name="g" value="${i}" checked>
+          <span><b>${esc(g.base)}</b> <small>${esc(String(g.category).split(' · ').pop())}</small><br>
+          ${g.members.map((m) => `<span class="pill">${esc(m.size)} · ${esc(fmt(m.price))}</span>`).join(' ')}
+          <small class="was">was: ${g.members.map((m) => esc(m.name)).join(' · ')}</small></span>
+        </label>`).join('')}</div>`,
+    buttons: [{ label: 'Cancel', value: 'no', kind: 'ghost' }, {
+      label: 'Combine', value: 'yes', submit: true,
+      check: (dlg) => { chosen = [...dlg.querySelectorAll('input[name=g]:checked')].map((x) => groups[Number(x.value)]); return true; },
+    }],
+  });
+  if (v !== 'yes' || !chosen.length) return;
+  const removed = mergeSizeGroups(menu, chosen);
+  setDirty(true);
+  renderItems();
+  toast(`Combined ${chosen.length} dishes (${removed} fewer items on the menu). Review, then Save & publish.`);
+}

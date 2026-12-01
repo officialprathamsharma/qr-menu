@@ -574,3 +574,14 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 /* Venue spotlight: a clip of the place, not a dish */
 .hero-card.venue { cursor: default; }
 .hero-card.venue .hero-title { font-size: clamp(26px, 7vw, 34px); }
+
+/* Dish sizes */
+.sizes { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.sizes-h { padding: 12px 14px 4px; font-size: var(--fs-sm); font-weight: 700; color: var(--muted); }
+.size-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; min-height: 56px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.size-row:first-of-type { border-top: 0; }
+.size-row .sz-l { font-weight: 600; }
+.size-row .sz-p { font-weight: 700; font-variant-numeric: tabular-nums; }
+.size-row.out { opacity: .55; }
+.size-row .sz-out { font-size: var(--fs-xs); color: var(--muted); }
+.cl-size { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); font-weight: 500; }
