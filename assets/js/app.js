@@ -914,6 +914,22 @@ function spotlightDish() {
 function renderHero(show) {
   const el = $('#hero');
   if (!el) return;
+  // Venue video: a short clip of the place (no dish, price or Add), e.g. the barista at work.
+  const h = data.hero;
+  if (show && h?.enabled && h.mode === 'venue' && h.video) {
+    const clip = { name: data.name || '', video: h.video, image: h.poster || '', thumb: h.poster || '', available: true };
+    el.hidden = false;
+    el.innerHTML = `
+    <article class="hero-card venue" aria-label="${esc(h.title || data.name || 'Spotlight')}">
+      ${mediaHtml(clip, 'media hero-media', { eager: true, w: 900 })}
+      <div class="hero-body">
+        <p class="eyebrow">${esc(h.label || 'Welcome')}</p>
+        ${h.title ? `<h2 class="hero-title">${esc(h.title)}</h2>` : ''}
+        ${h.text ? `<p class="hero-desc">${esc(h.text)}</p>` : ''}
+      </div>
+    </article>`;
+    return;
+  }
   const d = show && data.hero?.enabled ? spotlightDish() : null;
   el.hidden = !d;
   if (!d) { el.innerHTML = ''; return; }
@@ -1139,8 +1155,9 @@ function pickActive() {
 /* The screen area not covered by the sticky toolbar, a stuck section header, or the cart bar. */
 function visibleBand() {
   let top = 0;
+  // The search bar only hides what's behind it once it's stuck to the top; above it (the spotlight) is visible.
   const bar = $('.toolbar');
-  if (bar) top = Math.max(top, bar.getBoundingClientRect().bottom);
+  if (bar) { const r = bar.getBoundingClientRect(); if (r.top <= 1) top = Math.max(top, r.bottom); }
   for (const h of $$('.cat.open .cat-h, .results-cat')) {
     const r = h.getBoundingClientRect();
     if (r.top <= top + 2 && r.bottom > top) top = r.bottom;

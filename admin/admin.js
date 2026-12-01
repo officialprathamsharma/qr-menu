@@ -1525,21 +1525,40 @@ function renderBranding() {
     </div>
     <div class="panel">
       <h3>Spotlight video</h3>
-      <p>A full-width video of one signature dish at the top of the menu, with its price and an Add button. Off by default.</p>
+      <p>A full-width video at the top of the menu: one signature dish (with its price and an Add button), or a short clip of your place. Off by default.</p>
       <label class="order-switch">
         <input type="checkbox" id="hero-on" role="switch" ${menu.hero?.enabled ? 'checked' : ''}>
         <span class="os-track" aria-hidden="true"></span>
         <span class="os-label">Spotlight <b>${menu.hero?.enabled ? 'On' : 'Off'}</b></span>
       </label>
-      <div class="brand-grid" style="margin-top:12px">
+      <div class="seg hero-mode" role="radiogroup" aria-label="What the spotlight shows" style="margin-top:12px">
+        <label><input type="radio" name="hero-mode" value="dish" ${menu.hero?.mode !== 'venue' ? 'checked' : ''}> A dish</label>
+        <label><input type="radio" name="hero-mode" value="venue" ${menu.hero?.mode === 'venue' ? 'checked' : ''}> A video of your place</label>
+      </div>
+      <div id="hero-venue" ${menu.hero?.mode === 'venue' ? '' : 'hidden'} style="margin-top:12px">
+        <div class="venue-row">
+          <div class="venue-prev" id="venue-prev">${menu.hero?.video ? `<video data-media="${esc(menu.hero.video)}" muted loop playsinline autoplay></video>` : '<span class="hint">No video yet</span>'}</div>
+          <div class="venue-actions">
+            <label class="btn ghost sm">${menu.hero?.video ? 'Replace video' : 'Upload video'}<input type="file" accept="video/*" id="venue-file" class="sr-only"></label>
+            <p class="hint" id="venue-progress">Up to ${MAX_VIDEO_SECONDS} seconds: the barista at work, your kitchen, the room.</p>
+          </div>
+        </div>
+        <div class="brand-grid" style="margin-top:12px">
+          <label class="field">Title <small>(optional)</small><input id="venue-title" maxlength="50" value="${esc(menu.hero?.title || '')}" placeholder="Coffee, made by hand"></label>
+          <label class="field">Line of text <small>(optional)</small><input id="venue-text" maxlength="120" value="${esc(menu.hero?.text || '')}" placeholder="Single-origin beans, pulled fresh for every cup."></label>
+        </div>
+      </div>
+      <div class="brand-grid" id="hero-dish-fields" ${menu.hero?.mode === 'venue' ? 'hidden' : ''} style="margin-top:12px">
         <label class="field">Dish
           <select id="hero-dish" ${menu.hero?.enabled ? '' : 'disabled'}>
             <option value="">Automatic: first video in your featured list</option>
             ${menu.dishes.filter((d) => d.video || d.image).map((d) => `<option value="${esc(d.id)}" ${menu.hero?.dishId === d.id ? 'selected' : ''}>${esc(d.name)}${d.video ? ' · video' : ' · photo'}</option>`).join('')}
           </select>
         </label>
+      </div>
+      <div class="brand-grid" style="margin-top:12px">
         <label class="field">Heading <small>(optional)</small>
-          <input id="hero-label" value="${esc(menu.hero?.label || '')}" placeholder="Tonight’s spotlight" maxlength="40" ${menu.hero?.enabled ? '' : 'disabled'}>
+          <input id="hero-label" value="${esc(menu.hero?.label || '')}" placeholder="${menu.hero?.mode === 'venue' ? 'Welcome' : 'Tonight’s spotlight'}" maxlength="40" ${menu.hero?.enabled ? '' : 'disabled'}>
         </label>
       </div>
       <p class="hint" style="margin-top:8px">Changes go live when you Save &amp; publish. Sold-out dishes are skipped automatically.</p>
@@ -1593,7 +1612,43 @@ function renderBranding() {
     menu.hero = { ...(menu.hero || {}), ...patch };
     if (!menu.hero.dishId) delete menu.hero.dishId;
     if (!menu.hero.label) delete menu.hero.label;
+    for (const k of ['title', 'text', 'video', 'poster']) if (!menu.hero[k]) delete menu.hero[k];
+    if (menu.hero.mode !== 'venue') delete menu.hero.mode;
     setDirty();
+  };
+  $$('input[name=hero-mode]', v).forEach((r) => r.addEventListener('change', () => {
+    setHero({ mode: r.value });
+    $('#hero-venue').hidden = r.value !== 'venue';
+    $('#hero-dish-fields').hidden = r.value === 'venue';
+    $('#hero-label').placeholder = r.value === 'venue' ? 'Welcome' : 'Tonight’s spotlight';
+  }));
+  $('#venue-title').oninput = (e) => { e.stopPropagation(); setHero({ title: e.target.value.trim() }); };
+  $('#venue-text').oninput = (e) => { e.stopPropagation(); setHero({ text: e.target.value.trim() }); };
+  $('#venue-file').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!/^video\//.test(file.type)) return toast('Please choose a video file (MP4 or MOV from your phone works).', true);
+    const p = $('#venue-progress');
+    const secs = await videoDuration(file);
+    if (secs > MAX_VIDEO_SECONDS + 0.5) return toast(`That video is ${Math.round(secs)} seconds. Spotlight videos can be up to ${MAX_VIDEO_SECONDS} seconds: please trim it and upload again.`, true);
+    try {
+      let upload = file;
+      if (canCompressVideo()) {
+        p.textContent = 'Compressing for phones… 0%';
+        const out = await compressVideo(file, { onProgress: (f) => { p.textContent = `Compressing for phones… ${Math.round(f * 100)}% · keep this tab open`; } });
+        upload = out.blob;
+      }
+      p.textContent = 'Uploading…';
+      const url = await uploadMedia(slug, upload, 'videos', MODE === 'live' ? 'supabase' : 'local');
+      setHero({ video: url, mode: 'venue' });
+      $('#venue-prev').innerHTML = `<video data-media="${esc(url)}" muted loop playsinline autoplay></video>`;
+      hydrate($('#venue-prev'));
+      p.textContent = 'Video ready. Save & publish to show it on your menu.';
+    } catch (err) {
+      p.textContent = '';
+      toast(`Video upload failed: ${err.message || err}`, true);
+    }
   };
   $('#hero-on').onchange = (e) => {
     setHero({ enabled: e.target.checked });
