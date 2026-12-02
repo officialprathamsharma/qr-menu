@@ -195,6 +195,8 @@ main.view { max-width: 980px; margin: 0 auto; padding: var(--space-5) var(--spac
 .pv-chip { height: 32px; padding: 0 14px; border-radius: var(--radius-pill); display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; }
 .logo-edit { display: flex; gap: 14px; align-items: center; }
 .logo-edit img, .logo-edit .mono { width: 64px; height: 64px; border-radius: 18px; object-fit: cover; }
+.cover-edit { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cover-edit img { width: 100%; max-width: 360px; aspect-ratio: 2 / 1; border-radius: 14px; object-fit: cover; }
 .mono { display: grid; place-items: center; font: 700 28px var(--sans); }
 
 /* ---------- Login ---------- */

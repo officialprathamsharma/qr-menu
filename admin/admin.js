@@ -1569,6 +1569,15 @@ function renderBranding() {
       <p class="hint" style="margin-top:8px">Any image works: after choosing it you can zoom and drag to frame it. Without a logo we show your first letter.</p>
     </div>
     <div class="panel">
+      <h3>Cover image</h3>
+      <div class="cover-edit" style="margin-top:10px">
+        ${menu.cover ? `<img data-media="${esc(menu.cover)}" alt="Cover image">` : ''}
+        <label class="btn ghost sm">${menu.cover ? 'Replace' : 'Upload cover image'}<input type="file" accept="image/*" id="cover-file" class="sr-only"></label>
+        ${menu.cover ? '<button class="btn ghost sm" id="cover-remove">Remove</button>' : ''}
+      </div>
+      <p class="hint" style="margin-top:8px">A wide photo of your place or a signature dish, shown across the top of the menu with your logo on it. Landscape works best.</p>
+    </div>
+    <div class="panel">
       <h3>Colours</h3>
       <p>Background is the whole menu page; text switches to light or dark automatically so it stays readable. Primary is used for buttons, the Add control and active filters; secondary for badges.</p>
       <div class="brand-grid">
@@ -1780,6 +1789,22 @@ function renderBranding() {
     } catch (err) { toast(`Couldn't open the logo: ${err.message || err}`, true); }
   });
   $('#logo-remove')?.addEventListener('click', () => { menu.logo = null; delete menu.logoSrc; delete menu.logoCrop; setDirty(); renderBranding(); });
+  // Cover image: resized like any photo (max 1280 px WebP), kept under brand/.
+  $('#cover-file').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return toast('Please choose an image file.', true);
+    try {
+      toast('Saving cover image…');
+      const { full } = await makePhotoSet(file);
+      menu.cover = await uploadMedia(slug, full, 'brand', MODE === 'live' ? 'supabase' : 'local');
+      setDirty();
+      renderBranding();
+      toast('Cover image updated. Save & publish to show it to guests.');
+    } catch (err) { toast(`Cover upload failed: ${err.message || err}`, true); }
+  };
+  $('#cover-remove')?.addEventListener('click', () => { delete menu.cover; setDirty(); renderBranding(); });
 }
 
 /* Logo zoom & crop: drag to move, slider / wheel / pinch to zoom. Output is a 512×512 square (transparency kept).

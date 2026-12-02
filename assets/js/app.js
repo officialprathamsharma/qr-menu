@@ -382,7 +382,8 @@ function quickChips() {
 
 function renderMenu() {
   app.innerHTML = `
-    <header class="masthead">
+    <header class="masthead${data.cover ? ' has-cover' : ''}">
+      ${data.cover ? `<div class="mast-cover"><img src="${esc(sizedImage(data.cover, 1040))}" alt="" fetchpriority="high" decoding="async"></div>` : ''}
       <div class="mast-top">
         ${logoHtml()}
         <div class="mast-chips">
@@ -565,19 +566,34 @@ function bindRails(root) {
     const sec = rail.closest('.rail-sec');
     const count = $('.rail-count b', sec);
     const thumb = $('.rail-track span', sec);
-    const n = rail.children.length;
+    const cards = [...rail.children];
+    const n = cards.length;
+    // Cover flow: each card's distance from the rail's centre (in card widths) sets its scale and dim.
+    const paint = () => {
+      const box = rail.getBoundingClientRect();
+      const mid = box.left + box.width / 2;
+      let best = 0;
+      let bestD = Infinity;
+      cards.forEach((c, i) => {
+        const r = c.getBoundingClientRect(); // scaling keeps the centre, so the centre is exact
+        const d = (r.left + r.width / 2 - mid) / (c.offsetWidth || 1);
+        const a = Math.min(Math.abs(d), 1);
+        c.style.setProperty('--s', (1 - a * 0.13).toFixed(3));
+        c.style.setProperty('--o', (1 - a * 0.4).toFixed(3));
+        if (Math.abs(d) < bestD) { bestD = Math.abs(d); best = i; }
+      });
+      cards.forEach((c, i) => c.classList.toggle('is-center', i === best));
+      if (thumb) thumb.style.transform = `translateX(${(best * 100).toFixed(1)}%)`;
+      if (count) count.textContent = best + 1;
+    };
     let tick = false;
     rail.addEventListener('scroll', () => {
       if (tick) return;
       tick = true;
-      requestAnimationFrame(() => {
-        tick = false;
-        const max = rail.scrollWidth - rail.clientWidth;
-        const f = max > 0 ? rail.scrollLeft / max : 0;
-        if (thumb) thumb.style.transform = `translateX(${(f * (n - 1) * 100).toFixed(1)}%)`;
-        if (count) count.textContent = Math.min(n, Math.round(f * (n - 1)) + 1);
-      });
+      requestAnimationFrame(() => { tick = false; paint(); });
     }, { passive: true });
+    paint();
+    addEventListener('resize', paint, { passive: true });
   }
 }
 
