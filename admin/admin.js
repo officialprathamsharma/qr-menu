@@ -491,9 +491,9 @@ async function setOrdering(on) {
 }
 
 /* Publish one part of the menu right away (e.g. the opening notice), leaving other unpublished edits as drafts. */
-async function publishPart(key, value) {
+async function publishPart(key, value, what = 'opening notice') {
   if (adminEditing && !(await confirmDialog({
-    title: `Update ${menu.name}'s opening notice?`,
+    title: `Update ${menu.name}'s ${what}?`,
     body: `Guests at <b>${esc(menu.name)}</b> see the change as soon as they open the menu.`,
     confirm: 'Update now',
   }))) return false;

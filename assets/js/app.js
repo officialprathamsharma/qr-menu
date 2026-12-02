@@ -65,6 +65,10 @@ const icons = {
   bag: svg('<path d="M5 8h14l-1 12H6zM9 8V6a3 3 0 0 1 6 0v2"/>'),
   wifi: svg('<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>'),
+  bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0"/>'),
+  receipt: svg('<path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21zM9 8h6M9 12h6M9 16h4"/>'),
+  glass: svg('<path d="M6 4h12l-1.5 16h-9zM6.6 10h10.8"/>'),
+  cutlery: svg('<path d="M7 3v8a2 2 0 0 0 2 2v8M5 3v5M9 3v5M17 3c-2 2-2 6 0 8v10"/>'),
   copy: svg('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>'),
   list: svg('<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="2.2"/>'),
   whatsapp: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6.5-.1 1.5-.6 1.8-1.2.2-.6.2-1.1.1-1.2l-.5-.3z"/></svg>',
@@ -388,7 +392,7 @@ function renderMenu() {
         ${logoHtml()}
         <div class="mast-chips">
           ${data.wifi?.ssid ? `<button type="button" class="table-chip" id="wifi-chip" aria-haspopup="dialog">${icons.wifi}Wi-Fi</button>` : ''}
-          ${tableNo ? `<span class="table-chip">${icons.dish}Table ${esc(tableNo)}</span>` : ''}
+          ${tableNo ? serviceOn() ? `<button type="button" class="table-chip" id="service-chip" aria-haspopup="dialog">${icons.bell}Table ${esc(tableNo)} · Service</button>` : `<span class="table-chip">${icons.dish}Table ${esc(tableNo)}</span>` : ''}
         </div>
       </div>
       <h1 class="mast-name">${esc(data.name)}</h1>
@@ -409,6 +413,7 @@ function renderMenu() {
     </div>
     <main id="feed" class="feed" aria-live="polite"></main>
     <button type="button" class="menu-fab" id="menu-fab" aria-haspopup="dialog" hidden>${icons.list}<span>Menu</span></button>
+    ${serviceOn() ? `<button type="button" class="service-fab" id="service-fab" aria-haspopup="dialog" aria-label="Call staff to table ${esc(tableNo)}">${icons.bell}</button>` : ''}
     <div class="cartbar" id="cartbar" hidden><button type="button" id="open-cart" aria-haspopup="dialog"></button></div>
     <footer class="foot">
       ${socialHtml()}
@@ -449,6 +454,8 @@ function renderMenu() {
   });
   $('#open-filters').onclick = openFilters;
   $('#menu-fab').onclick = openCategories;
+  $('#service-chip')?.addEventListener('click', openService);
+  $('#service-fab')?.addEventListener('click', openService);
   $('#open-cart').onclick = () => (ordersPaused() ? openNotice() : cartCount() ? openCart() : openOrderStatus());
   $('#wifi-chip')?.addEventListener('click', openWifi);
   loadCart();
@@ -1842,6 +1849,67 @@ function openOrderStatus(replace = false) {
   };
   statusTimer = setInterval(poll, 8000);
   poll();
+}
+
+/* ---------- Table service: call waiter, ask for the bill, water, cutlery ----------
+   Shown to guests who scanned a table code, when the restaurant takes table orders (or switched it on by itself),
+   unless the owner switched it off. Requests go to request_service() and ring in the dashboard like orders. */
+const SERVICE = [
+  { kind: 'bill', label: 'Ask for the bill', icon: 'receipt', sent: 'Your bill is on its way' },
+  { kind: 'waiter', label: 'Call waiter', icon: 'bell', sent: 'A waiter is on the way' },
+  { kind: 'water', label: 'Ask for water', icon: 'glass', sent: 'Water is on the way' },
+  { kind: 'cutlery', label: 'Ask for cutlery', icon: 'cutlery', sent: 'Cutlery is on the way' },
+];
+function serviceOn() {
+  if (!tableNo || !supabaseEnabled() || data.service?.enabled === false) return false;
+  return Boolean(data.ordering?.enabled || data.service?.enabled);
+}
+const serviceKey = (kind) => `svc:${slug}:${tableNo}:${kind}`;
+const recentlySent = (kind) => Date.now() - Number(pref.get(serviceKey(kind)) || 0) < 2 * 60e3;
+function serviceBtn(x, wide) {
+  const sent = recentlySent(x.kind);
+  return `<button type="button" class="svc-btn${wide ? ' wide' : ''}${sent ? ' sent' : ''}" data-svc="${x.kind}" ${sent ? 'aria-disabled="true"' : ''}>
+    ${sent ? icons.check : icons[x.icon]}<span>${esc(sent ? x.sent : x.label)}</span></button>`;
+}
+function openService() {
+  const [bill, ...rest] = SERVICE;
+  openSheet(`
+    <div class="sheet-body svc">
+      <h2 id="sheet-title">Table ${esc(tableNo)}</h2>
+      <p class="muted">Tap and the staff get it straight away.</p>
+      <p class="svc-h">Your table</p>
+      ${serviceBtn(bill, true)}
+      <p class="svc-h">Assistance</p>
+      <div class="svc-grid">
+        ${rest.map((x) => serviceBtn(x)).join('')}
+        ${data.wifi?.ssid ? `<button type="button" class="svc-btn" data-svc-wifi>${icons.wifi}<span>Wi-Fi details</span></button>` : ''}
+      </div>
+      <p class="svc-err" role="alert"></p>
+    </div>`, { kind: 'service' });
+  const body = $('.sheet-body.svc');
+  body.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-svc-wifi]')) return openWifi();
+    const btn = e.target.closest('[data-svc]');
+    if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
+    const x = SERVICE.find((s) => s.kind === btn.dataset.svc);
+    const err = $('.svc-err', body);
+    err.textContent = '';
+    btn.setAttribute('aria-disabled', 'true');
+    btn.querySelector('span').textContent = 'Sending…';
+    try {
+      const sb = await getSupabase();
+      const { error } = await sb.rpc('request_service', { p_slug: slug, p_table: tableNo, p_kind: x.kind });
+      if (error) throw new Error(error.message.replace(/^.*?:\s*/, '') || 'Could not send that.');
+      pref.set(serviceKey(x.kind), String(Date.now()));
+      btn.outerHTML = serviceBtn(x, x.kind === 'bill');
+      if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(60);
+    } catch (ex) {
+      btn.removeAttribute('aria-disabled');
+      btn.querySelector('span').textContent = x.label;
+      err.textContent = navigator.onLine === false ? "You're offline. Check your connection and try again."
+        : /schema cache|function|permission/i.test(ex.message) ? "Couldn't reach the staff right now. Please ask a waiter." : ex.message;
+    }
+  });
 }
 
 /* ---------- Wi-Fi details ---------- */

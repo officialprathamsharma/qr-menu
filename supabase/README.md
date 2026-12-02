@@ -73,6 +73,22 @@ A table QR (`&t=`) at a restaurant that also has table ordering keeps table orde
 on or off: [`whatsapp-ordering.sql`](whatsapp-ordering.sql) (run once) keeps the switch as it was when an owner
 publishes. Stored in `menus.data.whatsappOrdering` `{ enabled, phone, upi, qr, note }`.
 
+**Table service** (guests at a table QR, `&t=`): a bell button and a "Table 5 · Service" chip open a drawer with Ask for
+the bill, Call waiter, Ask for water, Ask for cutlery and the Wi-Fi details. Requests go through `request_service()`
+(the same open request isn't repeated; 12 per table every 10 minutes at most) and show in the dashboard's Orders tab as
+"Tables asking for you", ringing like orders until someone taps Done. On by default where table ordering is on; the
+Orders tab has a Table service switch (`menus.data.service.enabled`). Needs [`service-requests.sql`](service-requests.sql).
+
+**Printing**: every order has Print; **Auto-print** (Orders tab, saved per device) prints each new order by itself. For
+no print dialog, the Orders tab offers a Windows launcher and a Mac command that open Chrome with `--kiosk-printing`
+(set the slip printer as the default). Phones and tablets always show the print dialog.
+
+**Push alerts**: "Turn on alerts on this device" in the Orders tab subscribes the device (Chrome/Edge on computers and
+Android; iPhone/iPad only after Add to Home Screen). New orders and table requests then pop up even with the dashboard
+closed. Needs [`push.sql`](push.sql) (with its keys filled in, never committed) and the
+[`send-push`](functions/send-push/index.ts) Edge Function (JWT verification on). The VAPID public key is in
+`assets/js/config.js`.
+
 Editing a partner's menu always asks first, shows a banner while you edit, and asks again before publishing or
 switching table ordering. Owners still only see their own restaurant.
 

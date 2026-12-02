@@ -4,6 +4,7 @@
    ========================================================== */
 
 import { uploadMedia, resolveMedia } from '../assets/js/store.js';
+import { CONFIG } from '../assets/js/config.js';
 
 const QR_LIB = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
 const $ = (s, el = document) => el.querySelector(s);
@@ -16,6 +17,8 @@ const pref = {
 
 let ctx; // { sb, slug, menu: () => menu, fmt, toast, setDirty, mode, onOrdersChange }
 const orders = new Map(); // id -> order (today + anything still open)
+const requests = new Map(); // id -> open table service request (call waiter, bill, water, cutlery)
+const SVC_LABEL = { waiter: 'Call waiter', bill: 'Asks for the bill', water: 'Asks for water', cutlery: 'Asks for cutlery' };
 let channel = null;
 let live = 'off'; // off | connecting | live | error
 let pollTimer = null;
@@ -46,12 +49,18 @@ export async function startOrders(c) {
   ctx = c;
   if (ctx.mode !== 'live' || channel) return;
   await refetchOrders();
+  checkPush().then(changed);
   live = 'connecting';
   channel = ctx.sb
     .channel(`orders:${ctx.slug}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `slug=eq.${ctx.slug}` }, (p) => {
       if (p.eventType === 'INSERT') { orders.set(p.new.id, p.new); onNewOrder(p.new); }
       else if (p.eventType === 'UPDATE') orders.set(p.new.id, p.new);
+      changed();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'service_requests', filter: `slug=eq.${ctx.slug}` }, (p) => {
+      if (p.eventType === 'INSERT' && p.new.status === 'new') { requests.set(p.new.id, p.new); onNewRequest(p.new); }
+      else if (p.eventType === 'UPDATE') { if (p.new.status === 'new') requests.set(p.new.id, p.new); else requests.delete(p.new.id); }
       changed();
     })
     .subscribe((status) => {
@@ -61,8 +70,10 @@ export async function startOrders(c) {
   // Safety net in case a realtime message is missed (phone sleeps, network blips).
   pollTimer = setInterval(async () => {
     const before = new Set([...orders.values()].filter((o) => o.status === 'new').map((o) => o.id));
+    const beforeReq = new Set(requests.keys());
     await refetchOrders();
     for (const o of orders.values()) if (o.status === 'new' && !before.has(o.id) && Date.now() - new Date(o.created_at) < 15 * 60e3) onNewOrder(o);
+    for (const r of requests.values()) if (!beforeReq.has(r.id)) onNewRequest(r);
     changed();
   }, 30000);
   ringTimer = setInterval(() => { if (newCount()) ring(); }, 15000); // keep ringing until someone accepts
@@ -79,13 +90,18 @@ async function refetchOrders() {
   if (error) { live = 'error'; return; }
   orders.clear();
   for (const o of data) orders.set(o.id, o);
+  // Open table service requests from the last 2 hours (needs service-requests.sql; skipped quietly without it).
+  const { data: reqs, error: e2 } = await ctx.sb
+    .from('service_requests').select('*').eq('slug', ctx.slug).eq('status', 'new')
+    .gte('created_at', new Date(Date.now() - 2 * 3600e3).toISOString()).order('created_at', { ascending: true }).limit(100);
+  if (!e2) { requests.clear(); for (const r of reqs) requests.set(r.id, r); }
 }
 
-const newCount = () => [...orders.values()].filter((o) => o.status === 'new').length;
+const newCount = () => [...orders.values()].filter((o) => o.status === 'new').length + requests.size;
 
 function changed() {
   const n = newCount();
-  document.title = n ? `(${n}) New order · ${baseTitle()}` : baseTitle();
+  document.title = n ? `(${n}) ${requests.size ? 'Table needs you' : 'New order'} · ${baseTitle()}` : baseTitle();
   const tab = $('.tab[data-view="orders"]');
   if (tab) tab.innerHTML = `Orders${n ? `<span class="tab-badge">${n}</span>` : ''}`;
   ctx.onOrdersChange?.();
@@ -101,6 +117,24 @@ function onNewOrder(o) {
     } catch { /* some browsers only allow notifications from a service worker */ }
   }
   ctx.toast(`New order #${o.number}${o.table_no ? ` from table ${o.table_no}` : ''}`);
+  if (pref.get('autoprint') === 'on') printKot(o);
+}
+
+function onNewRequest(r) {
+  ring();
+  const text = `Table ${r.table_no}: ${SVC_LABEL[r.kind] || r.kind}`;
+  if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
+    try { new Notification(text, { body: ctx.menu().name, tag: r.id, requireInteraction: true }); } catch { /* service-worker-only browsers */ }
+  }
+  ctx.toast(text);
+}
+
+async function closeRequest(id) {
+  const r = requests.get(id);
+  requests.delete(id);
+  changed();
+  const { error } = await ctx.sb.from('service_requests').update({ status: 'done', done_at: new Date().toISOString() }).eq('id', id);
+  if (error) { if (r) requests.set(id, r); changed(); ctx.toast(`Couldn't update it: ${error.message}`, true); }
 }
 
 /* Sound: browsers only allow audio after a tap, so the first click on the page unlocks it. */
@@ -281,14 +315,31 @@ export function renderOrders(el) {
         <span><b>Table ordering ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? 'guests can order from their table' : 'guests can only view the menu'}</small></span></label>
       <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
       <span class="spacer"></span>
+      <label class="switch-row"><input type="checkbox" id="svc-enabled" ${serviceEnabled(m) ? 'checked' : ''}>
+        <span><b>Table service ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>call waiter, bill, water</small></span></label>
+      <button class="btn ghost sm" id="ord-autoprint" title="Prints a kitchen slip for every new order on this device">${pref.get('autoprint') === 'on' ? 'Auto-print on' : 'Auto-print off'}</button>
       <button class="btn ghost sm" id="ord-sound">${pref.get('sound') === 'off' ? 'Sound off' : 'Sound on'}</button>
-      ${notif === 'default' ? '<button class="btn ghost sm" id="ord-notif">Enable notifications</button>' : ''}
+      ${pushButton()}
       ${'wakeLock' in navigator ? `<button class="btn ghost sm" id="ord-awake">${pref.get('awake') === 'on' ? 'Screen stays on' : 'Keep screen on'}</button>` : ''}
       <button class="btn ghost sm" id="ord-export">Export today (CSV)</button>
     </div>
+    ${pref.get('autoprint') === 'on' ? `<details class="autoprint-help" open><summary><b>Auto-print is on for this device.</b> Set up printing with no dialog</summary>
+      <ol>
+        <li>On the counter computer, make the slip printer the <b>default printer</b> (Windows: Settings → Printers; Mac: System Settings → Printers).</li>
+        <li>Close Google Chrome completely, then open it with silent printing:
+          <div class="ap-row"><button class="btn sm" id="ap-win">Download Windows launcher</button><span>double-click it to open the dashboard ready to print</span></div>
+          <div class="ap-row"><button class="btn ghost sm" id="ap-mac">Copy Mac command</button><span>paste it into Terminal and press Return</span></div></li>
+        <li>Sign in, open Orders, and keep that window open. Each new order now prints by itself.</li>
+      </ol>
+      <p class="hint">Android tablets and iPads always show the print dialog.</p></details>` : ''}
     ${noticePanel(m)}
     ${m.whatsappOrdering?.enabled ? waPanel(m) : ''}
     ${unpunched ? `<p class="banner punch-note"><strong>${unpunched} order${unpunched === 1 ? '' : 's'} not yet entered in your POS.</strong> Tick "Entered in POS" after punching each one in Petpooja.</p>` : ''}
+    ${requests.size ? `<section class="svc-lane"><h3>Tables asking for you <small>${requests.size}</small></h3>
+      ${[...requests.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map((r) => `
+        <div class="svc-req" data-req="${esc(r.id)}"><b>Table ${esc(r.table_no)}</b><span>${esc(SVC_LABEL[r.kind] || r.kind)}</span>
+          <span class="when">${esc(ago(r.created_at))}</span><button class="btn sm" data-req-done>Done</button></div>`).join('')}
+    </section>` : ''}
     <div class="board">
       ${[['new', 'New'], ['accepted', 'Preparing'], ['ready', 'Ready to serve']].map(([s, l]) => `
         <section class="lane lane-${s}"><h3>${l} <small>${col(s).length}</small></h3>
@@ -300,6 +351,30 @@ export function renderOrders(el) {
     </details>`;
 
   $('#ord-enabled', el).onchange = (e) => ctx.setOrdering(e.target.checked);
+  $('#svc-enabled', el).onchange = async (e) => {
+    const on = e.target.checked;
+    try {
+      if (await ctx.publishPart('service', { ...(m.service || {}), enabled: on }, 'table service')) ctx.toast(on ? 'Table service is on: guests at a table can call staff.' : 'Table service is off.');
+    } catch (err) { ctx.toast(`Couldn't update it: ${err.message || err}`, true); }
+    renderOrders(el);
+  };
+  const adminUrl = `${location.origin}/admin/`;
+  $('#ap-win', el)?.addEventListener('click', () => {
+    const bat = `@echo off\r\nrem NomNom counter: opens the dashboard in Chrome with silent printing (close Chrome first).\r\nstart "" chrome --kiosk-printing --new-window "${adminUrl}"\r\n`;
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([bat], { type: 'application/octet-stream' })), download: 'NomNom counter.bat' });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+  $('#ap-mac', el)?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(`open -na "Google Chrome" --args --kiosk-printing --new-window "${adminUrl}"`); ctx.toast('Copied. Paste it into Terminal and press Return.'); }
+    catch { ctx.toast('Copy failed. Select the command in the help text instead.', true); }
+  });
+  $('#ord-autoprint', el).onclick = () => {
+    const on = pref.get('autoprint') !== 'on';
+    pref.set('autoprint', on ? 'on' : 'off');
+    ctx.toast(on ? 'New orders now print on this device. See the setup steps for printing with no dialog.' : 'Auto-print is off.');
+    renderOrders(el);
+  };
   if (m.whatsappOrdering?.enabled) wireWaPanel(el, m);
   wireNoticePanel(el, m);
   $('#ord-sound', el).onclick = () => {
@@ -308,6 +383,10 @@ export function renderOrders(el) {
     if (pref.get('sound') !== 'off') ring();
     renderOrders(el);
   };
+  $('#push-on', el)?.addEventListener('click', async (e) => { e.target.disabled = true; await turnOnPush(); renderOrders(el); });
+  $('#push-off', el)?.addEventListener('click', async () => { await turnOffPush(); renderOrders(el); });
+  $('#push-test', el)?.addEventListener('click', testPush);
+  $('#push-ios', el)?.addEventListener('click', () => ctx.toast('On iPhone or iPad: tap Share, then “Add to Home Screen”. Open NomNom from the Home Screen and turn on alerts there.'));
   $('#ord-notif', el)?.addEventListener('click', async () => { await Notification.requestPermission(); renderOrders(el); });
   $('#ord-awake', el)?.addEventListener('click', async () => {
     const on = pref.get('awake') !== 'on';
@@ -319,6 +398,8 @@ export function renderOrders(el) {
   el.onclick = (e) => {
     const b = e.target.closest('[data-status]');
     if (b) return setStatus(b.closest('[data-order]').dataset.order, b.dataset.status);
+    const d = e.target.closest('[data-req-done]');
+    if (d) return closeRequest(d.closest('[data-req]').dataset.req);
     const p = e.target.closest('[data-print]');
     if (p) return printKot(orders.get(p.closest('[data-order]').dataset.order));
   };
@@ -326,6 +407,76 @@ export function renderOrders(el) {
     if (e.target.matches('[data-punched]')) setPunched(e.target.closest('[data-order]').dataset.order, e.target.checked);
   };
 }
+
+/* ---------- Push alerts: new orders and table requests reach this device even when the dashboard is closed ----------
+   Chrome (computer and Android) and Edge: works in the browser. iPhone/iPad: only once the dashboard is added to the
+   Home Screen and opened from there (Apple's rule). The send-push Supabase function delivers them. */
+let pushState = 'unknown'; // unknown | unsupported | ios-install | off | on | denied
+const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const b64ToBytes = (b) => Uint8Array.from(atob(b.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+async function swReg() {
+  return navigator.serviceWorker.register('sw.js', { scope: './' });
+}
+export async function checkPush() {
+  if (!CONFIG.vapidPublicKey || !('serviceWorker' in navigator)) { pushState = isIOS() && !standalone() ? 'ios-install' : 'unsupported'; return; }
+  if (!('PushManager' in window) || !('Notification' in window)) { pushState = isIOS() && !standalone() ? 'ios-install' : 'unsupported'; return; }
+  if (Notification.permission === 'denied') { pushState = 'denied'; return; }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('./');
+    const sub = reg && await reg.pushManager.getSubscription();
+    pushState = sub ? 'on' : 'off';
+    if (sub) await saveSub(sub); // keep the server copy fresh (endpoints can change)
+  } catch { pushState = 'off'; }
+}
+function pushButton() {
+  return {
+    on: '<button class="btn ghost sm" id="push-test">Alerts on · send test</button><button class="btn ghost sm" id="push-off">Turn off</button>',
+    off: '<button class="btn sm" id="push-on">Turn on alerts on this device</button>',
+    'ios-install': '<button class="btn ghost sm" id="push-ios">Get alerts on this iPhone/iPad</button>',
+    denied: '<span class="hint">Alerts are blocked in this browser’s settings</span>',
+  }[pushState] || ('Notification' in window && Notification.permission === 'default' ? '<button class="btn ghost sm" id="ord-notif">Enable notifications</button>' : '');
+}
+async function saveSub(sub) {
+  const j = sub.toJSON();
+  const { data: { session } } = await ctx.sb.auth.getSession();
+  const { error } = await ctx.sb.from('push_subscriptions').upsert({
+    endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, slug: ctx.slug,
+    user_id: session?.user?.id, user_agent: navigator.userAgent.slice(0, 200), updated_at: new Date().toISOString(),
+  }, { onConflict: 'endpoint' });
+  if (error) throw error;
+}
+async function turnOnPush() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { pushState = perm === 'denied' ? 'denied' : 'off'; return ctx.toast('Alerts need permission. Allow notifications and try again.', true); }
+    const reg = await swReg();
+    await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(CONFIG.vapidPublicKey) });
+    await saveSub(sub);
+    pushState = 'on';
+    ctx.toast('Alerts are on for this device. New orders and table requests will pop up even when the dashboard is closed.');
+  } catch (err) { ctx.toast(`Couldn't turn on alerts: ${err.message || err}`, true); }
+}
+async function turnOffPush() {
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('./');
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) { await ctx.sb.from('push_subscriptions').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
+    pushState = 'off';
+    ctx.toast('Alerts are off for this device.');
+  } catch (err) { ctx.toast(`Couldn't turn off alerts: ${err.message || err}`, true); }
+}
+async function testPush() {
+  try {
+    const { data, error } = await ctx.sb.functions.invoke('send-push', { body: { test: true, slug: ctx.slug } });
+    if (error) throw error;
+    ctx.toast(data?.sent ? 'Test alert sent. It should pop up in a few seconds.' : 'No alert was sent. Turn alerts off and on again.', !data?.sent);
+  } catch (err) { ctx.toast(`Test failed: ${err.message || err}`, true); }
+}
+
+const serviceEnabled = (m) => m.service?.enabled ?? Boolean(m.ordering?.enabled);
 
 function orderCard(o) {
   const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', 'Mark ready', '']], ready: [['served', 'Served', '']] }[o.status] || [];
@@ -348,17 +499,23 @@ function orderCard(o) {
 }
 
 function printKot(o) {
-  const w = window.open('', '_blank', 'width=380,height=600');
-  if (!w) return ctx.toast('Allow pop-ups to print tickets.', true);
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>KOT #${esc(o.number)}</title>
+  // A hidden frame instead of a pop-up, so it also works for automatic printing (pop-ups need a click).
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>KOT #${esc(o.number)}</title>
     <style>body{font:14px/1.4 monospace;margin:0;padding:10px;width:72mm}h1{font-size:18px;margin:0}
     .r{display:flex;justify-content:space-between}hr{border:0;border-top:1px dashed #000}@page{margin:0}</style></head><body>
     <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${o.table_no ? `Table ${esc(o.table_no)}` : ''}</b></div>
     <div>${esc(new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST }))}</div><hr>
     ${o.items.map((i) => `<div class="r"><span>${i.qty} × ${esc(i.name)}</span><span>${esc(ctx.fmt(i.price * i.qty))}</span></div>`).join('')}
-    ${o.note ? `<hr><div>Note: ${esc(o.note)}</div>` : ''}<hr><div class="r"><b>Total</b><b>${esc(ctx.fmt(o.subtotal))}</b></div>
-    <script>window.onload=()=>{window.print();setTimeout(()=>window.close(),300)}<\/script></body></html>`);
-  w.document.close();
+    ${o.note ? `<hr><div>Note: ${esc(o.note)}</div>` : ''}<hr><div class="r"><b>Total</b><b>${esc(ctx.fmt(o.subtotal))}</b></div></body></html>`;
+  const f = document.createElement('iframe');
+  f.setAttribute('aria-hidden', 'true');
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  f.srcdoc = html;
+  f.onload = () => {
+    try { f.contentWindow.focus(); f.contentWindow.print(); } catch { ctx.toast("Couldn't open printing on this device.", true); }
+    setTimeout(() => f.remove(), 60000);
+  };
+  document.body.appendChild(f);
 }
 
 function downloadCsv(list, filename) {

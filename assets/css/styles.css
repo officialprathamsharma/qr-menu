@@ -489,6 +489,29 @@ body.framed .cartbar { max-width: 420px; margin: 0 auto; }
 .cb-go svg { width: 16px; height: 16px; }
 @keyframes cb-in { from { transform: translateY(80px); } }
 body.has-cart .menu-fab { bottom: calc(86px + var(--safe-bottom)); }
+/* Table service: a round bell at the bottom right, and the drawer it opens. */
+.service-fab {
+  position: fixed; right: max(16px, calc(50% - 260px + 16px)); bottom: calc(18px + var(--safe-bottom)); z-index: 30;
+  width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--primary); color: var(--on-primary); box-shadow: var(--shadow-2); transition: transform var(--dur-2) var(--ease-out);
+}
+.service-fab:active { transform: scale(var(--press-scale)); }
+.service-fab svg { width: 22px; height: 22px; }
+body.has-cart .service-fab { bottom: calc(86px + var(--safe-bottom)); }
+.svc-h { margin: 20px 0 8px; font-size: var(--fs-xs); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.svc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.svc-btn {
+  display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 56px; padding: 10px 14px;
+  border-radius: var(--radius-pill); border: 1px solid var(--line-strong); background: var(--surface); color: var(--text);
+  font-weight: 600; font-size: var(--fs-md); text-align: left; transition: transform var(--dur-2) var(--ease-out), background var(--dur-2);
+}
+.svc-btn.wide { width: 100%; }
+.svc-btn:active { transform: scale(var(--press-scale)); }
+.svc-btn svg { width: 20px; height: 20px; flex: none; color: var(--accent-ink); }
+.svc-btn.sent { background: var(--primary); color: var(--on-primary); border-color: transparent; }
+.svc-btn.sent svg { color: var(--on-primary); }
+.svc-btn[aria-disabled="true"] { cursor: default; }
+.svc-err { margin-top: 12px; color: var(--danger, #c0392b); font-size: var(--fs-sm); min-height: 1em; }
 body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 
 .cart h2, .order-status h2, .wifi h2, .catsheet h2, .sheet-body.filters h2 { font: 700 27px/1.1 var(--display); letter-spacing: -0.02em; }
