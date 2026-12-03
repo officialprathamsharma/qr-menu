@@ -38,6 +38,9 @@ create table if not exists private.push_config (
   vapid_public  text not null,
   vapid_private text not null
 );
+-- Belt and braces: the private schema isn't exposed by the API, and with RLS on and no policies nobody but the
+-- table owner (the security definer functions below) can read it.
+alter table private.push_config enable row level security;
 insert into private.push_config (id, function_url, anon_key, push_secret, vapid_public, vapid_private)
 values (1, 'https://fjdfzjslxxbqeavbbcvb.supabase.co/functions/v1/send-push',
         '<ANON KEY from assets/js/config.js>', '<RANDOM PUSH SECRET>', '<VAPID PUBLIC KEY>', '<VAPID PRIVATE KEY>')
