@@ -7,6 +7,19 @@
   <meta name="color-scheme" content="light" />
   <title>Menu · NomNom</title>
   <meta name="description" content="The menu, with videos and photos of every dish. Made by NomNom." />
+  <!-- Search engines: each restaurant's menu is indexed once, at menu.heynomnom.in/?r=<slug>. Table links (&t=12),
+       previews and other variants point to that address; the bare address and local drafts stay out of the index. -->
+  <script>
+    (function () {
+      var p = new URLSearchParams(location.search), r = (p.get('r') || '').toLowerCase();
+      if (/^[a-z0-9-]{1,64}$/.test(r)) {
+        var l = document.createElement('link'); l.rel = 'canonical'; l.href = 'https://menu.heynomnom.in/?r=' + r; document.head.appendChild(l);
+      }
+      if (!r || p.has('source')) {
+        var m = document.createElement('meta'); m.name = 'robots'; m.content = 'noindex, follow'; document.head.appendChild(m);
+      }
+    })();
+  </script>
   <link rel="icon" type="image/png" sizes="32x32" href="assets/brand/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="assets/brand/favicon-16.png" />
   <link rel="apple-touch-icon" href="assets/brand/nomnom-512.png" />

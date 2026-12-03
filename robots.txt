@@ -1,6 +1,7 @@
-# menu.heynomnom.in: restaurant menus may be indexed; the dashboard and project files may not.
+# menu.heynomnom.in: restaurant menus (/?r=<slug>) may be indexed; the dashboard and project files may not.
+# The dashboard is not blocked here on purpose: it carries <meta name="robots" content="noindex">, which search engines
+# can only see if they are allowed to fetch the page. Table links and previews canonicalise to /?r=<slug> (index.html).
 User-agent: *
-Disallow: /admin/
 Disallow: /supabase/
 Disallow: /tools/
 Disallow: /*.md$
