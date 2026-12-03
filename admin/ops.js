@@ -189,18 +189,35 @@ const NOTICE_HINT = {
   closed: ['We’re closed right now', 'We open again tomorrow at 9 am.'],
 };
 let noticeDraft = null;
+let noticeEditing = false; // the fields show only while editing; otherwise a one-line summary
+const noticeHasContent = (n) => Boolean(n.title?.trim() || n.message?.trim() || n.timings?.trim() || n.kind !== 'info');
+function noticeSummary(n) {
+  const kind = (NOTICE_TYPES.find(([k]) => k === n.kind) || NOTICE_TYPES[0])[1];
+  const words = [n.title, n.message].map((x) => (x || '').trim()).filter(Boolean).join(' · ') || NOTICE_HINT[n.kind]?.[0] || '';
+  return `<b>${esc(kind)}</b>${words ? ` · ${esc(words)}` : ''}${n.pauseOrders ? ' · <span class="np-paused">ordering paused</span>' : ''}`;
+}
 function noticePanel(m) {
   noticeDraft ||= structuredClone(m.notice || { enabled: false, kind: 'info', title: '', message: '', timings: '', pauseOrders: false });
   const n = noticeDraft;
   const on = Boolean(m.notice?.enabled);
   const [hTitle, hMsg] = NOTICE_HINT[n.kind] || NOTICE_HINT.info;
-  return `
-    <section class="panel notice-panel${on ? ' is-on' : ''}">
+  const head = `
       <div class="np-head">
         <div><h3>Opening notice ${on ? '<span class="pill live">Showing</span>' : ''}</h3>
-          <p class="hint">A pop-up guests see when they open your menu: your timings, “we’re busy”, or “closed right now”.</p></div>
+          ${on || noticeEditing ? '' : '<p class="hint">A pop-up when guests open your menu: your timings, “we’re busy”, or “closed right now”.</p>'}</div>
         <label class="order-switch"><input type="checkbox" id="np-on" role="switch" ${on ? 'checked' : ''}><span class="os-track" aria-hidden="true"></span><span class="os-label">Notice <b>${on ? 'On' : 'Off'}</b></span></label>
-      </div>
+      </div>`;
+  if (!noticeEditing) {
+    return `
+    <section class="panel notice-panel${on ? ' is-on' : ' is-off'}">
+      ${head}
+      ${on ? `<div class="np-sum"><p>${noticeSummary(n)}</p><button class="btn ghost sm" id="np-edit">Edit</button></div>`
+        : noticeHasContent(n) ? `<div class="np-sum muted"><p>Saved: ${noticeSummary(n)}</p><button class="btn ghost sm" id="np-edit">Edit</button></div>` : ''}
+    </section>`;
+  }
+  return `
+    <section class="panel notice-panel is-editing${on ? ' is-on' : ''}">
+      ${head}
       <div class="np-kinds" role="radiogroup" aria-label="Notice type">
         ${NOTICE_TYPES.map(([k, l]) => `<label class="np-kind"><input type="radio" name="np-kind" value="${k}" ${n.kind === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}
       </div>
@@ -210,14 +227,41 @@ function noticePanel(m) {
       </div>
       <label class="field">Timings <small>optional, one line each</small><textarea class="input" id="np-times" rows="2" maxlength="300" placeholder="Mon–Fri · 9 am – 11 pm&#10;Sat–Sun · 10 am – 12 am">${esc(n.timings || '')}</textarea></label>
       <label class="switch-row"><input type="checkbox" id="np-pause" ${n.pauseOrders ? 'checked' : ''}><span><b>Pause ordering while it’s on</b> <small>hides Add buttons; guests can still browse</small></span></label>
-      <div class="np-foot"><button class="btn sm" id="np-save">${on ? 'Update notice' : 'Save and turn on'}</button><span class="hint" id="np-state"></span></div>
+      <div class="np-foot"><button class="btn sm" id="np-save">${on ? 'Update notice' : 'Save and turn on'}</button><button class="btn ghost sm" id="np-cancel">Cancel</button><span class="hint" id="np-state"></span></div>
     </section>`;
 }
 function wireNoticePanel(el, m) {
   const n = noticeDraft;
-  const state = el.querySelector('#np-state');
+  const q = (id) => el.querySelector(id);
+  const publish = async (enabled) => {
+    if (q('#np-save')) q('#np-save').disabled = true;
+    q('#np-on').disabled = true;
+    try {
+      const next = { ...n, enabled, title: (n.title || '').trim(), message: (n.message || '').trim(), timings: (n.timings || '').trim() };
+      if (await ctx.publishPart('notice', next)) {
+        Object.assign(n, next);
+        noticeEditing = false;
+        ctx.toast(enabled ? 'Notice is live. Guests see it when they open the menu.' : 'Notice is off.');
+      }
+    } catch (x) { ctx.toast(`Couldn't update the notice: ${x.message || x}`, true); }
+    renderOrders(el);
+  };
+  q('#np-on').onchange = (e) => {
+    // Turning it on with nothing written yet: open the editor instead of showing guests an empty pop-up.
+    if (e.target.checked && !noticeHasContent(n)) {
+      e.target.checked = false;
+      noticeEditing = true;
+      renderOrders(el);
+      el.querySelector('input[name=np-kind]:checked')?.focus();
+      return;
+    }
+    publish(e.target.checked);
+  };
+  q('#np-edit')?.addEventListener('click', () => { noticeEditing = true; renderOrders(el); el.querySelector('#np-title')?.focus(); });
+  if (!noticeEditing) return;
+  const state = q('#np-state');
   const dirty = () => { state.textContent = m.notice?.enabled ? 'Not live yet: press Update notice.' : ''; };
-  const bind = (id, key, prop) => el.querySelector(id).addEventListener('input', (e) => { n[key] = prop ? e.target.checked : e.target.value; dirty(); });
+  const bind = (id, key, prop) => q(id).addEventListener('input', (e) => { n[key] = prop ? e.target.checked : e.target.value; dirty(); });
   bind('#np-title', 'title'); bind('#np-msg', 'message'); bind('#np-times', 'timings'); bind('#np-pause', 'pauseOrders', true);
   el.querySelectorAll('input[name=np-kind]').forEach((r) => r.addEventListener('change', () => {
     n.kind = r.value;
@@ -225,20 +269,13 @@ function wireNoticePanel(el, m) {
     renderOrders(el);
     dirty();
   }));
-  const publish = async (enabled) => {
-    el.querySelector('#np-save').disabled = true;
-    el.querySelector('#np-on').disabled = true;
-    try {
-      const next = { ...n, enabled, title: (n.title || '').trim(), message: (n.message || '').trim(), timings: (n.timings || '').trim() };
-      if (await ctx.publishPart('notice', next)) {
-        Object.assign(n, next);
-        ctx.toast(enabled ? 'Notice is live. Guests see it when they open the menu.' : 'Notice is off.');
-      }
-    } catch (x) { ctx.toast(`Couldn't update the notice: ${x.message || x}`, true); }
+  q('#np-save').onclick = () => publish(true);
+  q('#np-cancel').onclick = () => {
+    // Cancel throws away unsaved edits; the live notice (if any) stays as it is.
+    noticeDraft = structuredClone(m.notice || { enabled: false, kind: 'info', title: '', message: '', timings: '', pauseOrders: false });
+    noticeEditing = false;
     renderOrders(el);
   };
-  el.querySelector('#np-on').onchange = (e) => publish(e.target.checked);
-  el.querySelector('#np-save').onclick = () => publish(true);
 }
 
 /* ---------- WhatsApp Ordering settings (NomNom turns it on in Partners; the owner fills these in) ---------- */
@@ -313,10 +350,11 @@ export function renderOrders(el) {
     <div class="orders-bar">
       <label class="switch-row"><input type="checkbox" id="ord-enabled" ${m.ordering?.enabled ? 'checked' : ''}>
         <span><b>Table ordering ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? 'guests can order from their table' : 'guests can only view the menu'}</small></span></label>
-      <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
-      <span class="spacer"></span>
       <label class="switch-row"><input type="checkbox" id="svc-enabled" ${serviceEnabled(m) ? 'checked' : ''}>
         <span><b>Table service ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>call waiter, bill, water</small></span></label>
+      <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
+    </div>
+    <div class="device-bar" role="group" aria-label="This device"><span class="db-label">This device</span>
       <button class="btn ghost sm" id="ord-autoprint" title="Prints a kitchen slip for every new order on this device">${pref.get('autoprint') === 'on' ? 'Auto-print on' : 'Auto-print off'}</button>
       <button class="btn ghost sm" id="ord-sound">${pref.get('sound') === 'off' ? 'Sound off' : 'Sound on'}</button>
       ${pushButton()}

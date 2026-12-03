@@ -153,7 +153,8 @@ function hideSplash() {
   }, Math.max(0, SPLASH_MIN - performance.now()));
 }
 
-const isDesktop = () => matchMedia('(hover: hover) and (pointer: fine)').matches && innerWidth > 820;
+// A touch screen is never "desktop": tablets on the table show the menu itself, not the scan-with-your-phone page.
+const isDesktop = () => matchMedia('(hover: hover) and (pointer: fine)').matches && innerWidth > 820 && !navigator.maxTouchPoints;
 
 async function init() {
   if (!slug) { renderLanding(); hideSplash(); return; }
@@ -975,7 +976,20 @@ const hasVideo = (d) => Boolean(d.video) && !failedVideos.has(d.video);
 // then the rest; sold-out dishes go last. Menu order is kept within each group.
 const mediaRank = (d) => (soldOut(d) ? 3 : hasVideo(d) ? 0 : d.image || d.thumb ? 1 : 2);
 const byMedia = (list) => list.map((d, i) => [d, i]).sort((a, b) => mediaRank(a[0]) - mediaRank(b[0]) || a[1] - b[1]).map(([d]) => d);
-const listHtml = (list) => list.map((d) => (hasVideo(d) ? wideCard(d) : rowCard(d))).join('');
+// Consecutive clip cards and consecutive rows each go in their own grid, so on a tablet they form even columns.
+const listHtml = (list) => {
+  let html = '';
+  let run = [];
+  let wide = null;
+  const flush = () => { if (run.length) html += `<div class="${wide ? 'wides' : 'rows'}">${run.join('')}</div>`; run = []; };
+  for (const d of list) {
+    const w = hasVideo(d);
+    if (w !== wide) { flush(); wide = w; }
+    run.push(w ? wideCard(d) : rowCard(d));
+  }
+  flush();
+  return html;
+};
 
 function wideCard(d) {
   return `

@@ -81,7 +81,7 @@ function setDirty(v = true) {
   const btn = $('#publish');
   if (btn) {
     btn.disabled = !dirty;
-    btn.innerHTML = dirty ? '<span class="dirty-dot"></span>Save &amp; publish' : 'All changes saved';
+    btn.innerHTML = dirty ? '<span class="dirty-dot"></span>Save &amp; publish' : '<span class="hide-sm">All changes saved</span><span class="show-sm">Saved</span>';
   }
 }
 addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -392,8 +392,8 @@ function renderApp() {
         <span class="os-label">Table ordering <b>${menu.ordering?.enabled ? 'On' : 'Off'}</b></span>
       </label>
       <div class="top-actions">
-        <a class="btn ghost sm" id="preview-link" href="${esc(previewUrl())}" target="_blank" rel="noopener">${I.ext}Preview</a>
-        <button class="btn sm" id="publish" disabled>All changes saved</button>
+        <a class="btn ghost sm" id="preview-link" href="${esc(previewUrl())}" target="_blank" rel="noopener" aria-label="Preview the menu">${I.ext}<span class="hide-sm">Preview</span></a>
+        <button class="btn sm" id="publish" disabled><span class="hide-sm">All changes saved</span><span class="show-sm">Saved</span></button>
         <button class="icon-btn" id="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${I.more}</button>
         <div class="menu-pop" id="more-pop" role="menu" hidden>
           <button role="menuitem" data-act="export">Export menu (JSON)</button>
@@ -418,6 +418,7 @@ function renderApp() {
     if (!t) return;
     view = t.dataset.view;
     $$('.tab').forEach((x) => x.setAttribute('aria-selected', x.dataset.view === view));
+    t.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }); // phones: keep the chosen tab in view
     renderView();
   };
   const more = $('#more');
