@@ -1490,7 +1490,10 @@ function lineOf(key) {
   return size ? null : { d, key, size: '', price: Number(d.price) || 0, out: false };
 }
 const dishQty = (d) => [...cart].reduce((n, [k, q]) => n + (lineOf(k)?.d === d ? q : 0), 0);
+// A dish saved without a price (e.g. a new dish waiting on the restaurant) reads "Ask for price" and can't be added to an order.
+const unpriced = (d) => !hasSizes(d) && (d.price === null || d.price === undefined || d.price === '');
 function priceText(d) {
+  if (unpriced(d)) return 'Ask for price';
   if (!hasSizes(d) || d.sizes.length < 2) return fmtPrice(hasSizes(d) ? d.sizes[0].price : d.price);
   return `from ${fmtPrice(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))}`;
 }
@@ -1517,7 +1520,7 @@ function loadCart() {
 function saveCart() { pref.set(cartKey, JSON.stringify(Object.fromEntries(cart))); }
 
 function addControl(d, big = false, size) {
-  if (!canOrder() || soldOut(d)) return '';
+  if (!canOrder() || soldOut(d) || unpriced(d)) return '';
   // A dish with sizes: cards get a "choose a size" button that opens the dish; each size row gets its own control.
   if (hasSizes(d) && size === undefined) {
     if (big) return '';

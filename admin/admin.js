@@ -857,7 +857,7 @@ function itemRow(d, siblings) {
       ${d.image ? `<img class="thumb" data-media="${esc(d.image)}" alt="">` : '<div class="thumb missing">No photo</div>'}
       <div class="item-main">
         <div class="item-name"><span class="vnv ${vegKind(d)}" aria-hidden="true"></span>${esc(d.name)}</div>
-        <div class="item-sub">${d.sizes?.length > 1 ? `from ${fmt(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))} · ${d.sizes.map((x) => esc(x.label)).join(' / ')}` : fmt(d.price)}${d.prepTime ? ` · ${d.prepTime} min` : ''}
+        <div class="item-sub">${d.sizes?.length > 1 ? `from ${fmt(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))} · ${d.sizes.map((x) => esc(x.label)).join(' / ')}` : d.price == null || d.price === '' ? 'Ask for price' : fmt(d.price)}${d.prepTime ? ` · ${d.prepTime} min` : ''}
           ${d.video ? `<span class="tag vid">${I.video}Video</span>` : ''}${badges}</div>
       </div>
       <div class="tools">
@@ -956,7 +956,7 @@ function openEditor(dish) {
         <legend>Details</legend>
         <label class="field">Name *<input name="name" required maxlength="80" value="${esc(d.name)}"></label>
         <div class="grid-3">
-          <label class="field">Price (${esc(menu.currency || 'INR')}) *<input name="price" type="number" min="0" step="1" value="${esc(d.price)}" ${d.sizes?.length ? 'disabled title="Set by the sizes below"' : ''}></label>
+          <label class="field">Price (${esc(menu.currency || 'INR')}) *<input name="price" type="number" min="0" step="1" value="${esc(d.price ?? '')}" ${d.sizes?.length ? 'disabled title="Set by the sizes below"' : ''}></label>
           <label class="field">Prep time (min)<input name="prepTime" type="number" min="0" max="180" value="${esc(d.prepTime ?? '')}"></label>
           <label class="field">Calories<input name="kcal" type="number" min="0" max="5000" value="${esc(d.kcal ?? '')}"></label>
         </div>
