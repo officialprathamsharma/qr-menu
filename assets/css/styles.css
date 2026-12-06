@@ -707,3 +707,19 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
   body:not(.framed) .toolbar .search { flex: 0 1 460px; min-width: 300px; }
   body:not(.framed) .toolbar .chips { flex: 1; min-width: 0; margin: 0; padding: 0; }
 }
+
+/* Pay by UPI after a table order */
+.upi-pay { margin-top: 16px; padding: 16px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--line); }
+.upi-pay .upi-h { font: 700 19px/1.2 var(--display); letter-spacing: -0.01em; margin-bottom: 4px; }
+.upi-apps { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.order-status .upi-apps .btn { width: auto; margin-top: 0; min-height: 44px; }
+.order-status .upi-pay .upi-paid-btn { margin-top: 12px; }
+.upi-pay .link-btn { margin-left: 0; padding: 0; min-height: 0; font-size: inherit; }
+.upi-pay > p.muted.small:last-of-type { margin-top: 10px; }
+.upi-pay.sent p { margin-bottom: 6px; }
+.upi-err { color: var(--danger); font-size: var(--fs-sm); }
+.upi-err:empty { display: none; }
+.upi-done { display: flex; gap: 8px; align-items: center; margin-top: 16px; font-weight: 700; color: var(--veg); }
+.upi-done svg { width: 20px; height: 20px; }
+.upi-apps .btn { text-decoration: none; }
+.upi-apps .btn.ghost { border: 1px solid var(--line-strong); background: var(--surface); }

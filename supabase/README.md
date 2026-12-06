@@ -79,6 +79,14 @@ the bill, Call waiter, Ask for water, Ask for cutlery and the Wi-Fi details. Req
 "Tables asking for you", ringing like orders until someone taps Done. On by default where table ordering is on; the
 Orders tab has a Table service switch (`menus.data.service.enabled`). Needs [`service-requests.sql`](service-requests.sql).
 
+**UPI payments for table orders** (Orders tab → UPI payments: the owner's own UPI ID, `menus.data.payments.upi`): after
+ordering, the guest's order screen offers GPay, PhonePe, Paytm and "Other UPI app" buttons that open the app with that
+UPI ID and the order total filled in, so the money goes straight to the restaurant (free: no gateway). A UPI app never
+tells a website whether a payment went through, so the guest taps "I've paid" (`order_pay()`), the order card shows
+"Says paid by UPI: please check" and rings, and staff tap **Mark paid** after checking their UPI app. Guests can't mark
+an order paid; only the owner's login can (super admins can read orders but not change them). Needs
+[`upi-payments.sql`](upi-payments.sql). Use a business UPI ID: UPI apps often block website payments to personal IDs.
+
 **Printing**: every order has Print; **Auto-print** (Orders tab, saved per device) prints each new order by itself. For
 no print dialog, the Orders tab offers a Windows launcher and a Mac command that open Chrome with `--kiosk-printing`
 (set the slip printer as the default). Phones and tablets always show the print dialog.

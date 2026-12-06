@@ -575,3 +575,15 @@ main.view.wide { max-width: 1120px; }
 /* .tbl is also the Insights table class (width: 100%): keep the table pill on an order its own size */
 .order-card .tbl { width: auto; flex: none; }
 .order-card .when, .os-label { white-space: nowrap; }
+
+/* UPI payments for table orders */
+.pay-panel { margin: 12px 0; }
+.pay-panel.is-on { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.pay-panel h3 { display: flex; align-items: center; gap: 8px; }
+.pay-panel .row2 { margin-top: 10px; }
+.pay-panel .np-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+.order-card .pay-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; }
+.tag.pay-paid { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.tag.pay-claimed { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); font-weight: 600; }
+.order-card.pay-upi_claimed { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent); }
+.btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }

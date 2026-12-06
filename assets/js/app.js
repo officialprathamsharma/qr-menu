@@ -1317,6 +1317,10 @@ function bindSheet() {
     if (pick) return openDish(pick.dataset.pick, true);
     if (e.target.closest('#place-order')) return placeOrder();
     if (e.target.closest('#wa-send')) return sendWhatsApp();
+    const upiApp = e.target.closest('[data-upi-app]');
+    if (upiApp) return onUpiApp(upiApp);
+    if (e.target.closest('[data-upi-paid]')) return claimUpiPaid();
+    if (e.target.closest('[data-upi-again]')) { state.upiAgain = true; return rerenderStatus(); }
     const payPick = e.target.closest('input[name=g-pay]');
     if (payPick) { guest().pay = payPick.value; const box = $('#sheet .pay-box'); if (box) box.open = payPick.value === 'upi'; return; }
     if (e.target.closest('[data-reorder]')) { closeSheet(); return; }
@@ -1631,7 +1635,7 @@ function cartHtml() {
         <label class="cart-field">Table number<input id="order-table" inputmode="numeric" maxlength="6" value="${esc(state.orderTable || '')}" placeholder="e.g. 7"></label>`}
       <p class="cart-err" id="order-err" role="alert"></p>
       <button type="button" class="btn place" id="place-order">Place order · ${esc(fmtPrice(cartTotal()))}</button>
-      <p class="cart-foot">You'll pay at the counter. ${data.footerNote ? esc(data.footerNote) : ''}</p>
+      <p class="cart-foot">${tableUpiOn() ? 'Pay by UPI after you order, or at the counter.' : "You'll pay at the counter."} ${data.footerNote ? esc(data.footerNote) : ''}</p>
     </div>`;
 }
 
@@ -1817,6 +1821,7 @@ async function placeOrder() {
     cart.clear();
     saveCart();
     state.orderNote = '';
+    state.upiAgain = false;
     refreshAllAddControls();
     syncCartBar();
     openOrderStatus(true);
@@ -1824,6 +1829,91 @@ async function placeOrder() {
     err.textContent = navigator.onLine === false ? "You're offline. Check your connection and try again." : e.message;
     btn.disabled = false;
     btn.textContent = `Place order · ${fmtPrice(cartTotal())}`;
+  }
+}
+
+/* ---------- Pay by UPI for table orders (needs supabase/upi-payments.sql) ----------
+   The UPI app opens with the restaurant's own UPI ID and the order total filled in, so the money goes straight
+   to the restaurant. A UPI app never tells a website whether the payment went through, so the guest taps
+   "I've paid" and the staff confirm it on their order board. */
+const tableUpiOn = () => UPI_OK.test(data?.payments?.upi || '');
+const UPI_APPS = [
+  ['gpay', 'GPay'],
+  ['phonepe', 'PhonePe'],
+  ['paytm', 'Paytm'],
+  ['upi', 'Other UPI app'],
+];
+function tableUpiLink(o, app) {
+  const p = data.payments;
+  const q = new URLSearchParams({
+    pa: p.upi, pn: (p.name || data.name || '').slice(0, 40), am: Number(o.total).toFixed(2), cu: 'INR',
+    tn: `${(data.name || 'Order').slice(0, 30)} order ${o.number}${tableNo ? ` table ${tableNo}` : ''}`.slice(0, 60),
+  }).toString().replace(/\+/g, '%20').replace(/%40/g, '@');
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return {
+    gpay: ios ? `gpay://upi/pay?${q}` : `tez://upi/pay?${q}`,
+    phonepe: `phonepe://pay?${q}`,
+    paytm: `paytmmp://pay?${q}`,
+    upi: `upi://pay?${q}`,
+  }[app];
+}
+function tablePayHtml(o) {
+  const total = esc(rupees(o.total));
+  if (!tableUpiOn() || o.status === 'cancelled') return `<p class="muted small">Total ${total} · pay at the counter</p>`;
+  if (o.pay === 'paid') return `<p class="upi-done">${icons.check}<span>Paid ${total} by UPI. Thank you!</span></p>`;
+  if (o.pay === 'upi_claimed' && !state.upiAgain) {
+    return `
+      <div class="upi-pay sent">
+        <p><b>Payment of ${total} sent.</b> The staff will confirm it in a moment.</p>
+        <button type="button" class="link-btn" data-upi-again>It didn't go through? Pay again</button>
+      </div>`;
+  }
+  const p = data.payments;
+  const tapped = state.upiTapped === o.id;
+  return `
+    <div class="upi-pay">
+      <p class="upi-h">Pay ${total} by UPI</p>
+      <p class="muted small">Opens your UPI app with the amount filled in. Paid to <b>${esc(p.name || data.name || '')}</b> · ${esc(p.upi)}</p>
+      <div class="upi-apps">
+        ${UPI_APPS.map(([k, l]) => `<a class="btn ${k === 'upi' ? 'ghost' : ''} sm" data-upi-app="${k}" href="${esc(tableUpiLink(o, k))}">${esc(l)}</a>`).join('')}
+      </div>
+      <button type="button" class="btn ${tapped ? '' : 'ghost'} upi-paid-btn" data-upi-paid>I've paid ${total}</button>
+      <p class="muted small">No UPI? Pay at the counter. <button type="button" class="link-btn" data-copy="${esc(p.upi)}">Copy UPI ID</button></p>
+      <p class="upi-err" role="alert"></p>
+    </div>`;
+}
+function rerenderStatus() {
+  const o = lastOrder();
+  if (o && $('#sheet').dataset.kind === 'status') $('#sheet .sheet-scroll').innerHTML = statusHtml(o);
+}
+async function orderPay(o, payState) {
+  const sb = await getSupabase();
+  const { data: res, error } = await sb.rpc('order_pay', { p_id: o.id, p_state: payState });
+  if (error) throw new Error(error.message.replace(/^.*?:\s*/, '') || 'Something went wrong.');
+  o.pay = res?.pay ?? payState;
+  pref.set(lastKey, JSON.stringify(o));
+}
+function onUpiApp() {
+  // The link itself opens the UPI app; this just tells the staff a UPI payment is on its way.
+  const o = lastOrder();
+  if (!o) return;
+  state.upiTapped = o.id;
+  if (!o.pay) orderPay(o, 'upi_pending').catch(() => {});
+  setTimeout(rerenderStatus, 400); // "I've paid" turns solid for when they come back
+}
+async function claimUpiPaid() {
+  const o = lastOrder();
+  if (!o) return;
+  const btn = $('#sheet [data-upi-paid]');
+  const err = $('#sheet .upi-err');
+  if (btn) { btn.disabled = true; btn.textContent = 'Telling the staff…'; }
+  try {
+    await orderPay(o, 'upi_claimed');
+    state.upiAgain = false;
+    rerenderStatus();
+  } catch (e) {
+    if (err) err.textContent = navigator.onLine === false ? "You're offline. Check your connection and try again." : e.message;
+    if (btn) { btn.disabled = false; btn.textContent = `I've paid ${rupees(o.total)}`; }
   }
 }
 
@@ -1838,7 +1928,7 @@ function statusHtml(o) {
       <h2 id="sheet-title">${esc(title)}</h2>
       <p class="muted">${esc(sub)}</p>
       ${o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`}
-      <p class="muted small">Total ${esc(fmtPrice(o.total))} · pay at the counter</p>
+      ${tablePayHtml(o)}
       <button type="button" class="btn ghost" data-reorder>Back to the menu</button>
     </div>`;
 }
@@ -1854,14 +1944,15 @@ function openOrderStatus(replace = false) {
     try {
       const sb = await getSupabase();
       const { data: st } = await sb.rpc('order_status', { p_id: o.id });
-      if (st?.status && st.status !== o.status) {
+      if (st?.status && (st.status !== o.status || (st.pay ?? null) !== (o.pay ?? null))) {
         o.status = st.status;
+        o.pay = st.pay ?? null;
         pref.set(lastKey, JSON.stringify(o));
         $('#sheet .sheet-scroll').innerHTML = statusHtml(o);
         syncCartBar();
         if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(120);
       }
-      if (['served', 'cancelled'].includes(o.status)) clearInterval(statusTimer);
+      if (o.status === 'cancelled' || (o.status === 'served' && (!tableUpiOn() || o.pay === 'paid'))) clearInterval(statusTimer);
     } catch { /* try again next tick */ }
   };
   statusTimer = setInterval(poll, 8000);

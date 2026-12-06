@@ -55,7 +55,11 @@ export async function startOrders(c) {
     .channel(`orders:${ctx.slug}`)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `slug=eq.${ctx.slug}` }, (p) => {
       if (p.eventType === 'INSERT') { orders.set(p.new.id, p.new); onNewOrder(p.new); }
-      else if (p.eventType === 'UPDATE') orders.set(p.new.id, p.new);
+      else if (p.eventType === 'UPDATE') {
+        const was = orders.get(p.new.id);
+        orders.set(p.new.id, p.new);
+        if (p.new.pay === 'upi_claimed' && was && was.pay !== 'upi_claimed') onPayClaim(p.new);
+      }
       changed();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'service_requests', filter: `slug=eq.${ctx.slug}` }, (p) => {
@@ -105,6 +109,11 @@ function changed() {
   const tab = $('.tab[data-view="orders"]');
   if (tab) tab.innerHTML = `Orders${n ? `<span class="tab-badge">${n}</span>` : ''}`;
   ctx.onOrdersChange?.();
+}
+
+function onPayClaim(o) {
+  ctx.toast(`Order #${o.number}${o.table_no ? ` (table ${o.table_no})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI. Check your UPI app, then tap Mark paid.`);
+  ring();
 }
 
 function onNewOrder(o) {
@@ -280,6 +289,86 @@ function wireNoticePanel(el, m) {
 
 /* ---------- WhatsApp Ordering settings (NomNom turns it on in Partners; the owner fills these in) ---------- */
 const UPI_RE = /^[\w.\-]{2,}@[a-zA-Z][\w.\-]*$/;
+
+/* ---------- UPI payments for table orders (needs supabase/upi-payments.sql) ----------
+   After ordering, the guest's UPI app opens with this UPI ID and the order total filled in, so the money goes
+   straight to the restaurant. A UPI app doesn't tell the website the payment went through, so staff confirm it
+   on the order card ("Mark paid"). Saved and live straight away, like the opening notice. */
+let payEditing = false;
+function payPanel(m) {
+  const p = m.payments || {};
+  const on = UPI_RE.test(p.upi || '');
+  const suggest = !on && UPI_RE.test(m.whatsappOrdering?.upi || '') ? m.whatsappOrdering.upi : '';
+  if (on && !payEditing) {
+    return `
+    <section class="panel pay-panel is-on">
+      <div class="np-head"><div><h3>UPI payments <span class="pill live">On</span></h3>
+        <p class="hint">Guests pay the order total to <b>${esc(p.upi)}</b>${p.name ? ` (${esc(p.name)})` : ''} from GPay, PhonePe or Paytm, with the amount filled in. Check the payment in your UPI app, then tap <b>Mark paid</b> on the order.</p></div>
+        <button class="btn ghost sm" id="pay-edit">Edit</button></div>
+    </section>`;
+  }
+  if (!payEditing) {
+    return `
+    <section class="panel pay-panel">
+      <div class="np-head"><div><h3>UPI payments</h3>
+        <p class="hint">Let guests pay their order by UPI, straight to your account. Free: no gateway, no fees.</p></div>
+        <button class="btn sm" id="pay-edit">Set up</button></div>
+    </section>`;
+  }
+  return `
+    <section class="panel pay-panel is-editing">
+      <h3>UPI payments</h3>
+      <p class="hint">After ordering, guests tap <b>Pay</b> and GPay, PhonePe or Paytm opens with your UPI ID and the order total filled in.
+        The money goes straight to your account. You check it arrived and tap <b>Mark paid</b> on the order.</p>
+      <div class="row2">
+        <label class="field">Your UPI ID <small>e.g. yourhotel@okicici</small>
+          <input class="input" id="pay-upi" value="${esc(p.upi || suggest)}" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="yourhotel@okicici"></label>
+        <label class="field">Name on the account <small>optional, shown in the UPI app</small>
+          <input class="input" id="pay-name" maxlength="40" value="${esc(p.name || m.name || '')}" placeholder="${esc(m.name || '')}"></label>
+      </div>
+      <p class="hint">Use a <b>business</b> UPI ID (your bank's merchant account, PhonePe Business, Paytm for Business or Razorpay).
+        UPI apps often block payments that a website starts towards a personal UPI ID.</p>
+      <div class="np-foot"><button class="btn sm" id="pay-save">${on ? 'Update' : 'Save and turn on'}</button>
+        <button class="btn ghost sm" id="pay-cancel">Cancel</button>
+        ${on ? '<button class="icon-txt danger" id="pay-off">Turn off UPI payments</button>' : ''}</div>
+      <p class="error" id="pay-err" role="alert"></p>
+    </section>`;
+}
+function wirePayPanel(el, m) {
+  const q = (id) => el.querySelector(id);
+  q('#pay-edit')?.addEventListener('click', () => { payEditing = true; renderOrders(el); q('#pay-upi')?.focus(); });
+  q('#pay-cancel')?.addEventListener('click', () => { payEditing = false; renderOrders(el); });
+  const save = async (next, msg) => {
+    try {
+      if (await ctx.publishPart('payments', next, 'UPI payments')) { payEditing = false; ctx.toast(msg); }
+    } catch (x) { ctx.toast(`Couldn't save: ${x.message || x}`, true); }
+    renderOrders(el);
+  };
+  q('#pay-save')?.addEventListener('click', () => {
+    const upi = q('#pay-upi').value.trim();
+    const name = q('#pay-name').value.trim();
+    if (!UPI_RE.test(upi)) { q('#pay-err').textContent = 'That UPI ID doesn\'t look right. It looks like name@bank, e.g. yourhotel@okicici.'; q('#pay-upi').focus(); return; }
+    save({ ...(m.payments || {}), upi, name }, 'UPI payments are on: guests can pay their order by UPI.');
+  });
+  q('#pay-off')?.addEventListener('click', () => save({ ...(m.payments || {}), upi: '' }, 'UPI payments are off: guests pay at the counter.'));
+}
+async function setPay(id, pay) {
+  const o = orders.get(id);
+  const prev = o.pay;
+  o.pay = pay; // optimistic
+  changed();
+  const { data, error } = await ctx.sb.from('orders').update({ pay }).eq('id', id).select('id');
+  if (error || !data?.length) {
+    o.pay = prev; changed();
+    ctx.toast(error ? `Couldn't update: ${error.message}` : 'Couldn\'t update: only the restaurant\'s own login can change its orders.', true);
+  }
+}
+function payTag(o) {
+  if (o.pay === 'paid') return '<span class="tag pay-paid">Paid by UPI ✓</span>';
+  if (o.pay === 'upi_claimed') return '<span class="tag pay-claimed">Says paid by UPI: please check</span>';
+  if (o.pay === 'upi_pending') return '<span class="tag pay-pending">Paying by UPI…</span>';
+  return '';
+}
 function waPanel(m) {
   const w = m.whatsappOrdering;
   return `
@@ -371,6 +460,7 @@ export function renderOrders(el) {
       </ol>
       <p class="hint">Android tablets and iPads always show the print dialog.</p></details>` : ''}
     ${noticePanel(m)}
+    ${m.ordering?.enabled || m.payments?.upi ? payPanel(m) : ''}
     ${m.whatsappOrdering?.enabled ? waPanel(m) : ''}
     ${unpunched ? `<p class="banner punch-note"><strong>${unpunched} order${unpunched === 1 ? '' : 's'} not yet entered in your POS.</strong> Tick "Entered in POS" after punching each one in Petpooja.</p>` : ''}
     ${requests.size ? `<section class="svc-lane"><h3>Tables asking for you <small>${requests.size}</small></h3>
@@ -414,6 +504,7 @@ export function renderOrders(el) {
     renderOrders(el);
   };
   if (m.whatsappOrdering?.enabled) wireWaPanel(el, m);
+  if (m.ordering?.enabled || m.payments?.upi) wirePayPanel(el, m);
   wireNoticePanel(el, m);
   $('#ord-sound', el).onclick = () => {
     pref.set('sound', pref.get('sound') === 'off' ? 'on' : 'off');
@@ -436,6 +527,8 @@ export function renderOrders(el) {
   el.onclick = (e) => {
     const b = e.target.closest('[data-status]');
     if (b) return setStatus(b.closest('[data-order]').dataset.order, b.dataset.status);
+    const pp = e.target.closest('[data-pay]');
+    if (pp) return setPay(pp.closest('[data-order]').dataset.order, pp.dataset.pay || null);
     const d = e.target.closest('[data-req-done]');
     if (d) return closeRequest(d.closest('[data-req]').dataset.req);
     const p = e.target.closest('[data-print]');
@@ -519,11 +612,12 @@ const serviceEnabled = (m) => m.service?.enabled ?? Boolean(m.ordering?.enabled)
 function orderCard(o) {
   const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', 'Mark ready', '']], ready: [['served', 'Served', '']] }[o.status] || [];
   return `
-    <article class="order-card st-${o.status}" data-order="${esc(o.id)}">
+    <article class="order-card st-${o.status}${o.pay ? ` pay-${o.pay}` : ''}" data-order="${esc(o.id)}">
       <header><b>#${esc(o.number)}</b>${o.table_no ? `<span class="tbl">Table ${esc(o.table_no)}</span>` : ''}
         <span class="when" title="${esc(timeStr(o.created_at))}">${esc(ago(o.created_at))}</span></header>
       <ul>${o.items.map((i) => `<li><span class="q">${i.qty}×</span>${esc(i.name)}</li>`).join('')}</ul>
       ${o.note ? `<p class="note">“${esc(o.note)}”</p>` : ''}
+      ${o.status !== 'cancelled' && o.pay ? `<div class="pay-row">${payTag(o)}${o.pay === 'paid' ? '<button class="icon-txt" data-pay="upi_claimed">Undo</button>' : `<button class="btn sm ok" data-pay="paid">Mark paid</button>`}</div>` : ''}
       <footer>
         <span class="total">${esc(ctx.fmt(o.subtotal))}</span>
         ${o.status === 'cancelled' ? '<span class="tag">Cancelled</span>' : o.status === 'served' ? '<span class="tag">Served</span>' : ''}
@@ -556,12 +650,13 @@ function printKot(o) {
   document.body.appendChild(f);
 }
 
+const PAY_CSV = { paid: 'UPI, confirmed', upi_claimed: 'UPI, not confirmed', upi_pending: 'UPI, not paid' };
 function downloadCsv(list, filename) {
-  const rows = [['Date', 'Time', 'Order #', 'Table', 'Item', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Entered in POS', 'Note']];
+  const rows = [['Date', 'Time', 'Order #', 'Table', 'Item', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
   for (const o of [...list].sort((a, b) => new Date(a.created_at) - new Date(b.created_at))) {
     for (const i of o.items) {
       rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, o.table_no || '', i.name, i.qty, i.price, i.qty * i.price,
-        o.subtotal, o.status, o.punched ? 'Yes' : 'No', o.note || '']);
+        o.subtotal, o.status, PAY_CSV[o.pay] || '', o.punched ? 'Yes' : 'No', o.note || '']);
     }
   }
   const csv = rows.map((r) => r.map((v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v)).join(',')).join('\n');
