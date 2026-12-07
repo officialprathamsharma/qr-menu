@@ -400,6 +400,12 @@ button.table-chip:active { transform: scale(var(--press-scale)); }
 .foot-note { margin-top: 22px; color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
 .made-by { display: inline-flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 28px; min-height: 44px; color: var(--muted); font-size: var(--fs-xs); letter-spacing: 0.08em; text-decoration: none; }
 .made-by img { width: 64px; height: auto; transition: transform var(--dur-2) var(--ease-out); }
+.foot-disclaimer { max-width: 34em; margin: 26px auto 0; color: var(--faint); font-size: var(--fs-xs); line-height: 1.55; }
+.nn-site { display: flex; width: fit-content; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; margin: 6px auto 0; min-height: 44px; padding: 0 16px; border-radius: var(--radius-pill); border: 1px solid var(--line-strong); color: var(--text); font-size: var(--fs-sm); text-decoration: none; }
+.nn-site b { font-weight: 700; }
+.nn-site svg { width: 14px; height: 14px; }
+.foot .foot-legal { display: flex; justify-content: center; gap: 18px; margin-top: 14px; font-size: var(--fs-xs); }
+.foot .foot-legal a { color: var(--muted); min-height: 32px; display: inline-flex; align-items: center; }
 .made-by:active img { transform: scale(var(--press-scale)); }
 
 /* ---------- Bottom sheet ---------- */

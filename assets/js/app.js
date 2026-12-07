@@ -278,6 +278,8 @@ function renderGate() {
 
 /* ---------- menu.heynomnom.in with no restaurant: NomNom's own page ---------- */
 const NOMNOM_EMAIL = 'contact@heynomnom.in';
+// Links from a menu to NomNom's website, tagged so heynomnom.in can tell visits from menus apart.
+const nomnomSite = (spot) => `https://heynomnom.in/?utm_source=menu&utm_medium=${spot}&utm_campaign=${encodeURIComponent(slug || 'menu')}`;
 function renderLanding() {
   document.title = 'NomNom · Video menus for restaurants';
   app.innerHTML = `
@@ -296,7 +298,7 @@ function renderLanding() {
         <button class="btn" type="submit">Send to NomNom ${icons.arrow}</button>
         <small>Opens your email app with the details filled in. Or write to <a href="mailto:${NOMNOM_EMAIL}">${NOMNOM_EMAIL}</a>.</small>
       </form>
-      <p class="land-links"><a href="?r=pink-apron">See a sample menu</a> · <a href="https://heynomnom.in" rel="noopener">heynomnom.in</a></p>
+      <p class="land-links"><a href="?r=pink-apron">See a sample menu</a> · <a href="https://heynomnom.in" rel="noopener">heynomnom.in</a> · <a href="https://heynomnom.in/terms/">Terms</a> · <a href="https://heynomnom.in/privacy/">Privacy</a></p>
     </div></div>`;
   $('#land-form').onsubmit = (e) => {
     e.preventDefault();
@@ -419,7 +421,10 @@ function renderMenu() {
     <footer class="foot">
       ${socialHtml()}
       ${data.footerNote ? `<p class="foot-note">${esc(data.footerNote)}</p>` : ''}
-      <a class="made-by" href="https://heynomnom.in" target="_blank" rel="noopener"><span>Menu by</span><img src="assets/brand/nomnom-logo-t.png" alt="NomNom" width="64" height="38"></a>
+      <p class="foot-disclaimer">Prices, photos, videos and dish details are added by ${esc(data.name || 'the restaurant')} and may change. Prices may not include taxes or charges, and dishes can look different. For allergens or dietary needs, please ask the staff. NomNom provides the menu software and isn't responsible for this content.</p>
+      <a class="made-by" href="${nomnomSite('footer_logo')}" target="_blank" rel="noopener"><span>Menu by</span><img src="assets/brand/nomnom-logo-t.png" alt="NomNom" width="64" height="38"></a>
+      <a class="nn-site" href="${nomnomSite('footer_link')}" target="_blank" rel="noopener">Want a menu like this? <b>heynomnom.in</b> ${icons.arrow}</a>
+      <p class="foot-legal"><a href="https://heynomnom.in/terms/" target="_blank" rel="noopener">Terms</a><a href="https://heynomnom.in/privacy/" target="_blank" rel="noopener">Privacy</a></p>
     </footer>
     <div class="sheet" id="sheet" aria-hidden="true">
       <div class="sheet-backdrop" data-close></div>
