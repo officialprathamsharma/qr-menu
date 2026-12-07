@@ -54,10 +54,13 @@ drop policy if exists "admins delete media" on storage.objects;
 create policy "admins delete media" on storage.objects
   for delete to authenticated using (bucket_id = 'menu-media' and public.is_admin());
 
--- 5. ...and see orders (read only) ------------------------------------------------------
+-- 5. ...and see and handle orders (accept, cancel, mark paid) for any restaurant ---------------
 drop policy if exists "admins read orders" on public.orders;
 create policy "admins read orders" on public.orders
   for select to authenticated using (public.is_admin());
+drop policy if exists "admins update orders" on public.orders;
+create policy "admins update orders" on public.orders
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
 
 -- 6. Everything the Partners panel shows, in one call -----------------------------------
 create or replace function public.admin_partners()

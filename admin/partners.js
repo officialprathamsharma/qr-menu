@@ -126,7 +126,7 @@ function card(p) {
           · owner last signed in ${ago(p.owner_last_sign_in)}${p.invited_at ? ` · invited ${ago(p.invited_at)}` : ''}</p>
         ${p.archived_at ? '' : `<label class="p-wa" title="Guests add dishes to a cart, enter name, phone and address, and send the order to the restaurant on WhatsApp.">
           <input type="checkbox" role="switch" data-act="wa" ${p.wa.enabled ? 'checked' : ''}>
-          <span><b>WhatsApp Ordering ${p.wa.enabled ? 'on' : 'off'}</b>${p.wa.enabled ? ` <small>orders go to ${esc(p.wa.phone || 'no number yet: add it in the menu’s Orders tab')}</small>` : ''}</span></label>`}
+          <span><b>WhatsApp Ordering ${p.wa.enabled ? 'on' : 'off'}</b> <small>${p.wa.enabled ? `orders go to ${esc(p.wa.phone || 'no number yet: add it in the menu’s Orders tab')}${p.ordering ? ' · not used while table ordering is on' : ''}` : 'for cloud kitchens and home bakers'}</small></span></label>`}
       </div>
       <div class="p-actions">${p.archived_at ? `
         <button class="btn sm" data-act="restore">Restore</button>

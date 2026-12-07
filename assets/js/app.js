@@ -393,7 +393,7 @@ function renderMenu() {
         ${logoHtml()}
         <div class="mast-chips">
           ${data.wifi?.ssid ? `<button type="button" class="table-chip" id="wifi-chip" aria-haspopup="dialog">${icons.wifi}Wi-Fi</button>` : ''}
-          ${tableNo ? serviceOn() ? `<button type="button" class="table-chip" id="service-chip" aria-haspopup="dialog">${icons.bell}Table ${esc(tableNo)} · Service</button>` : `<span class="table-chip">${icons.dish}Table ${esc(tableNo)}</span>` : ''}
+          ${tableNo ? serviceOn() ? `<button type="button" class="table-chip" id="service-chip" aria-haspopup="dialog">${icons.bell}${esc(placeLabel(tableNo))} · Service</button>` : `<span class="table-chip">${icons.dish}${esc(placeLabel(tableNo))}</span>` : ''}
         </div>
       </div>
       <h1 class="mast-name">${esc(data.name)}</h1>
@@ -1501,13 +1501,16 @@ function priceText(d) {
   if (!hasSizes(d) || d.sizes.length < 2) return fmtPrice(hasSizes(d) ? d.sizes[0].price : d.price);
   return `from ${fmtPrice(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))}`;
 }
+// "7" reads "Table 7"; a QR labelled "Room 104" or "room111" keeps its own name.
+const placeLabel = (t) => (/^\d+$/.test(String(t).trim()) ? `Table ${t}` : String(t).replace(/^room\s*/i, 'Room '));
 const canTableOrder = () => Boolean(data?.ordering?.enabled) && menuSource === 'supabase' && supabaseEnabled();
 // WhatsApp Ordering (e.g. cloud kitchens), switched on by NomNom: the cart is sent to the restaurant on WhatsApp.
 const waCfg = () => data?.whatsappOrdering || {};
 const waPhone = () => String(waCfg().phone || '').replace(/\D/g, '').replace(/^0+/, '').replace(/^(?=\d{10}$)/, '91');
 const canWaOrder = () => Boolean(waCfg().enabled) && waPhone().length >= 11;
-// A table QR (?t=) at a restaurant with table ordering keeps table ordering; everyone else orders on WhatsApp.
-const orderMode = () => (canTableOrder() && (tableNo || !canWaOrder()) ? 'table' : canWaOrder() ? 'wa' : '');
+// Table (or room) ordering always wins: those orders go to the dashboard, never to WhatsApp.
+// WhatsApp Ordering is an extra mode for cloud kitchens and home bakers, used only when table ordering is off.
+const orderMode = () => (canTableOrder() ? 'table' : canWaOrder() ? 'wa' : '');
 const canOrder = () => Boolean(orderMode()) && !ordersPaused();
 const cartKey = `cart:${slug}`;
 const lastKey = `order:${slug}`;
@@ -1631,8 +1634,8 @@ function cartHtml() {
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(cartTotal()))}</strong></div>
       <label class="cart-field">Notes for the kitchen <small>(optional)</small>
         <textarea id="order-note" rows="2" maxlength="300" placeholder="Less sugar, no onion, extra hot…">${esc(state.orderNote || '')}</textarea></label>
-      ${tableNo ? `<p class="cart-table">${icons.dish}Table ${esc(tableNo)}</p>` : `
-        <label class="cart-field">Table number<input id="order-table" inputmode="numeric" maxlength="6" value="${esc(state.orderTable || '')}" placeholder="e.g. 7"></label>`}
+      ${tableNo ? `<p class="cart-table">${icons.dish}${esc(placeLabel(tableNo))}</p>` : `
+        <label class="cart-field">Table or room number<input id="order-table" maxlength="12" autocomplete="off" value="${esc(state.orderTable || '')}" placeholder="e.g. 7 or Room 104"></label>`}
       <p class="cart-err" id="order-err" role="alert"></p>
       <button type="button" class="btn place" id="place-order">Place order · ${esc(fmtPrice(cartTotal()))}</button>
       <p class="cart-foot">${tableUpiOn() ? 'Pay by UPI after you order, or at the counter.' : "You'll pay at the counter."} ${data.footerNote ? esc(data.footerNote) : ''}</p>
@@ -1804,7 +1807,7 @@ async function placeOrder() {
   const btn = $('#place-order');
   const err = $('#order-err');
   const table = tableNo || $('#order-table')?.value.trim();
-  if (!table) { err.textContent = 'Please enter your table number.'; $('#order-table')?.focus(); return; }
+  if (!table) { err.textContent = 'Please enter your table or room number.'; $('#order-table')?.focus(); return; }
   btn.disabled = true;
   btn.textContent = 'Sending…';
   err.textContent = '';
@@ -1841,15 +1844,22 @@ const UPI_APPS = [
   ['gpay', 'GPay'],
   ['phonepe', 'PhonePe'],
   ['paytm', 'Paytm'],
-  ['upi', 'Other UPI app'],
+  ['upi', 'Any UPI app'],
 ];
+// Android apps, so each button opens that exact app (a plain upi:// link opens the phone's default UPI app,
+// which can be WhatsApp Pay).
+const UPI_ANDROID = { gpay: 'com.google.android.apps.nbu.paisa.user', phonepe: 'com.phonepe.app', paytm: 'net.one97.paytm' };
 function tableUpiLink(o, app) {
   const p = data.payments;
   const q = new URLSearchParams({
     pa: p.upi, pn: (p.name || data.name || '').slice(0, 40), am: Number(o.total).toFixed(2), cu: 'INR',
-    tn: `${(data.name || 'Order').slice(0, 30)} order ${o.number}${tableNo ? ` table ${tableNo}` : ''}`.slice(0, 60),
+    tn: `${(data.name || 'Order').slice(0, 30)} order ${o.number}${tableNo ? ` ${placeLabel(tableNo)}` : ''}`.slice(0, 60),
   }).toString().replace(/\+/g, '%20').replace(/%40/g, '@');
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const android = /Android/i.test(navigator.userAgent);
+  if (android && UPI_ANDROID[app]) {
+    return `intent://pay?${q}#Intent;scheme=upi;package=${UPI_ANDROID[app]};end`;
+  }
   return {
     gpay: ios ? `gpay://upi/pay?${q}` : `tez://upi/pay?${q}`,
     phonepe: `phonepe://pay?${q}`,
@@ -1924,7 +1934,7 @@ function statusHtml(o) {
   const at = steps.indexOf(o.status);
   return `
     <div class="sheet-body order-status">
-      <p class="eyebrow">Order #${esc(o.number)}${tableNo ? ` · Table ${esc(tableNo)}` : ''}</p>
+      <p class="eyebrow">Order #${esc(o.number)}${tableNo ? ` · ${esc(placeLabel(tableNo))}` : ''}</p>
       <h2 id="sheet-title">${esc(title)}</h2>
       <p class="muted">${esc(sub)}</p>
       ${o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`}
@@ -1983,7 +1993,7 @@ function openService() {
   const [bill, ...rest] = SERVICE;
   openSheet(`
     <div class="sheet-body svc">
-      <h2 id="sheet-title">Table ${esc(tableNo)}</h2>
+      <h2 id="sheet-title">${esc(placeLabel(tableNo))}</h2>
       <p class="muted">Tap and the staff get it straight away.</p>
       <p class="svc-h">Your table</p>
       ${serviceBtn(bill, true)}

@@ -111,8 +111,11 @@ function changed() {
   ctx.onOrdersChange?.();
 }
 
+// "7" reads "Table 7"; "room111" or "Room 104" keeps its own name.
+const placeLabel = (t) => (/^\d+$/.test(String(t).trim()) ? `Table ${t}` : String(t).replace(/^room\s*/i, 'Room '));
+
 function onPayClaim(o) {
-  ctx.toast(`Order #${o.number}${o.table_no ? ` (table ${o.table_no})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI. Check your UPI app, then tap Mark paid.`);
+  ctx.toast(`Order #${o.number}${o.table_no ? ` (${placeLabel(o.table_no)})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI. Check your UPI app, then tap Mark paid.`);
   ring();
 }
 
@@ -120,12 +123,12 @@ function onNewOrder(o) {
   ring();
   if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
     try {
-      new Notification(`New order #${o.number}${o.table_no ? ` · Table ${o.table_no}` : ''}`, {
+      new Notification(`New order #${o.number}${o.table_no ? ` · ${placeLabel(o.table_no)}` : ''}`, {
         body: `${itemsText(o)} · ${ctx.fmt(o.subtotal)}`, tag: o.id, requireInteraction: true,
       });
     } catch { /* some browsers only allow notifications from a service worker */ }
   }
-  ctx.toast(`New order #${o.number}${o.table_no ? ` from table ${o.table_no}` : ''}`);
+  ctx.toast(`New order #${o.number}${o.table_no ? ` from ${placeLabel(o.table_no)}` : ''}`);
   if (pref.get('autoprint') === 'on') printKot(o);
 }
 
@@ -178,8 +181,11 @@ async function setStatus(id, status) {
   const prev = o.status;
   o.status = status; // optimistic
   changed();
-  const { error } = await ctx.sb.from('orders').update({ status }).eq('id', id);
-  if (error) { o.status = prev; changed(); ctx.toast(`Couldn't update: ${error.message}`, true); }
+  const { data, error } = await ctx.sb.from('orders').update({ status }).eq('id', id).select('id');
+  if (error || !data?.length) {
+    o.status = prev; changed();
+    ctx.toast(error ? `Couldn't update: ${error.message}` : 'Couldn\'t update this order. Refresh and try again.', true);
+  }
 }
 async function setPunched(id, punched) {
   const o = orders.get(id);
@@ -360,7 +366,7 @@ async function setPay(id, pay) {
   const { data, error } = await ctx.sb.from('orders').update({ pay }).eq('id', id).select('id');
   if (error || !data?.length) {
     o.pay = prev; changed();
-    ctx.toast(error ? `Couldn't update: ${error.message}` : 'Couldn\'t update: only the restaurant\'s own login can change its orders.', true);
+    ctx.toast(error ? `Couldn't update: ${error.message}` : 'Couldn\'t update this order. Refresh and try again.', true);
   }
 }
 function payTag(o) {
@@ -373,7 +379,8 @@ function waPanel(m) {
   const w = m.whatsappOrdering;
   return `
     <section class="panel wa-panel">
-      <h3>WhatsApp Ordering <span class="pill live">On</span> <small>turned on by NomNom</small></h3>
+      <h3>WhatsApp Ordering <span class="pill live">On</span> <small>turned on by NomNom · for delivery and takeaway</small></h3>
+      ${m.ordering?.enabled ? '<p class="banner">Table ordering is on, so guests order to this dashboard and nothing goes to WhatsApp. WhatsApp Ordering only works while table ordering is off.</p>' : ''}
       <p class="hint">Guests add dishes to their cart, enter their name, phone and delivery address, and the order opens in WhatsApp
         addressed to the number below. At checkout they can pay with your UPI QR. Saved with <b>Save &amp; publish</b>.</p>
       <div class="row2">
@@ -613,7 +620,7 @@ function orderCard(o) {
   const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', 'Mark ready', '']], ready: [['served', 'Served', '']] }[o.status] || [];
   return `
     <article class="order-card st-${o.status}${o.pay ? ` pay-${o.pay}` : ''}" data-order="${esc(o.id)}">
-      <header><b>#${esc(o.number)}</b>${o.table_no ? `<span class="tbl">Table ${esc(o.table_no)}</span>` : ''}
+      <header><b>#${esc(o.number)}</b>${o.table_no ? `<span class="tbl">${esc(placeLabel(o.table_no))}</span>` : ''}
         <span class="when" title="${esc(timeStr(o.created_at))}">${esc(ago(o.created_at))}</span></header>
       <ul>${o.items.map((i) => `<li><span class="q">${i.qty}×</span>${esc(i.name)}</li>`).join('')}</ul>
       ${o.note ? `<p class="note">“${esc(o.note)}”</p>` : ''}
@@ -635,7 +642,7 @@ function printKot(o) {
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>KOT #${esc(o.number)}</title>
     <style>body{font:14px/1.4 monospace;margin:0;padding:10px;width:72mm}h1{font-size:18px;margin:0}
     .r{display:flex;justify-content:space-between}hr{border:0;border-top:1px dashed #000}@page{margin:0}</style></head><body>
-    <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${o.table_no ? `Table ${esc(o.table_no)}` : ''}</b></div>
+    <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${o.table_no ? `${esc(placeLabel(o.table_no))}` : ''}</b></div>
     <div>${esc(new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST }))}</div><hr>
     ${o.items.map((i) => `<div class="r"><span>${i.qty} × ${esc(i.name)}</span><span>${esc(ctx.fmt(i.price * i.qty))}</span></div>`).join('')}
     ${o.note ? `<hr><div>Note: ${esc(o.note)}</div>` : ''}<hr><div class="r"><b>Total</b><b>${esc(ctx.fmt(o.subtotal))}</b></div></body></html>`;
