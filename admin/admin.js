@@ -1574,9 +1574,9 @@ function renderBranding() {
       <div class="cover-edit" style="margin-top:10px">
         ${menu.cover ? `<img data-media="${esc(menu.cover)}" alt="Cover image">` : ''}
         <label class="btn ghost sm">${menu.cover ? 'Replace' : 'Upload cover image'}<input type="file" accept="image/*" id="cover-file" class="sr-only"></label>
-        ${menu.cover ? '<button class="btn ghost sm" id="cover-remove">Remove</button>' : ''}
+        ${menu.cover ? '<button class="btn ghost sm" id="cover-crop">Zoom &amp; crop</button><button class="btn ghost sm" id="cover-remove">Remove</button>' : ''}
       </div>
-      <p class="hint" style="margin-top:8px">A wide photo of your place or a signature dish, shown across the top of the menu with your logo on it. Landscape works best.</p>
+      <p class="hint" style="margin-top:8px">A wide photo of your place or a signature dish, shown across the top of the menu with your logo on it. After choosing it you can zoom and drag to frame it.</p>
     </div>
     <div class="panel">
       <h3>Colours</h3>
@@ -1790,68 +1790,91 @@ function renderBranding() {
     } catch (err) { toast(`Couldn't open the logo: ${err.message || err}`, true); }
   });
   $('#logo-remove')?.addEventListener('click', () => { menu.logo = null; delete menu.logoSrc; delete menu.logoCrop; setDirty(); renderBranding(); });
-  // Cover image: resized like any photo (max 1280 px WebP), kept under brand/.
+  // Cover image: framed to 16:9 (how phones show it), saved at 1600×900 under brand/. Like the logo, the original
+  // (up to 2000 px) is kept as menu.coverSrc so it can be re-cropped later.
+  const saveCover = async (source, srcUrl) => {
+    const crop = await cropCover(source, menu.coverCrop && srcUrl === menu.coverSrc ? menu.coverCrop : null);
+    if (!crop) return;
+    const target = MODE === 'live' ? 'supabase' : 'local';
+    toast('Saving cover image…');
+    if (!srcUrl) srcUrl = await uploadMedia(slug, await compressImage(source, 2000), 'brand', target);
+    menu.cover = await uploadMedia(slug, crop.blob, 'brand', target);
+    menu.coverSrc = srcUrl;
+    menu.coverCrop = crop.state;
+    setDirty();
+    renderBranding();
+    toast('Cover image updated. Save & publish to show it to guests.');
+  };
   $('#cover-file').onchange = async (e) => {
     const file = e.target.files[0];
     e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) return toast('Please choose an image file.', true);
-    try {
-      toast('Saving cover image…');
-      const { full } = await makePhotoSet(file);
-      menu.cover = await uploadMedia(slug, full, 'brand', MODE === 'live' ? 'supabase' : 'local');
-      setDirty();
-      renderBranding();
-      toast('Cover image updated. Save & publish to show it to guests.');
-    } catch (err) { toast(`Cover upload failed: ${err.message || err}`, true); }
+    try { await saveCover(file, null); } catch (err) { toast(`Cover upload failed: ${err.message || err}`, true); }
   };
-  $('#cover-remove')?.addEventListener('click', () => { delete menu.cover; setDirty(); renderBranding(); });
+  $('#cover-crop')?.addEventListener('click', async () => {
+    try {
+      const src = menu.coverSrc || menu.cover;
+      const res = await fetch(await resolveMedia(src));
+      if (!res.ok) throw new Error(`couldn't load the cover (${res.status})`);
+      await saveCover(await res.blob(), src);
+    } catch (err) { toast(`Couldn't open the cover image: ${err.message || err}`, true); }
+  });
+  $('#cover-remove')?.addEventListener('click', () => { delete menu.cover; delete menu.coverSrc; delete menu.coverCrop; setDirty(); renderBranding(); });
 }
 
-/* Logo zoom & crop: drag to move, slider / wheel / pinch to zoom. Output is a 512×512 square (transparency kept).
-   Zooming out below "fill" fits a wide logo inside the square with transparent edges. Resolves { blob, state } or null. */
-async function cropLogo(source, prev) {
+/* Zoom & crop: drag to move, slider / wheel / pinch to zoom. Resolves { blob, state } or null.
+   Logo: a 512×512 square (transparency kept); zooming out below "fill" fits a wide logo inside with transparent edges.
+   Cover: 1600×900 (16:9, as phones show it); always filled. A dashed band marks what wide screens show. */
+const cropLogo = (source, prev) => cropImage(source, prev, {
+  title: 'Zoom & crop logo', vw: 260, vh: 260, ow: 512, oh: 512, canFit: true, mask: 'logo', use: 'Use logo',
+  hint: 'Drag to move. The rounded outline shows how guests see it.',
+  btns: '<button type="button" class="btn ghost sm" data-crop="fit">Fit whole logo</button><button type="button" class="btn ghost sm" data-crop="fill">Fill square</button>',
+});
+const cropCover = (source, prev) => cropImage(source, prev, {
+  title: 'Zoom & crop cover image', vw: 320, vh: 180, ow: 1600, oh: 900, canFit: false, mask: 'cover', use: 'Use cover image',
+  hint: 'Drag to move. Phones show the whole frame; the dashed lines show what big screens keep.',
+  btns: '<button type="button" class="btn ghost sm" data-crop="fill">Reset</button>',
+});
+
+async function cropImage(source, prev, o) {
   const bmp = await createImageBitmap(source);
-  const VIEW = 260;
-  const OUT = 512;
-  const fill = Math.max(VIEW / bmp.width, VIEW / bmp.height);
-  const fit = Math.min(VIEW / bmp.width, VIEW / bmp.height);
-  const minZ = fit / fill; // zoom 1 = fills the square
+  const { vw: VW, vh: VH } = o;
+  const fill = Math.max(VW / bmp.width, VH / bmp.height);
+  const fit = Math.min(VW / bmp.width, VH / bmp.height);
+  const minZ = o.canFit ? fit / fill : 1; // zoom 1 = fills the frame
   const st = { z: prev?.z ?? 1, x: prev?.x ?? 0, y: prev?.y ?? 0 }; // x/y: offset of the image centre, in view px
   let canvas;
   const clamp = () => {
     st.z = Math.min(5, Math.max(minZ, st.z));
-    const w = bmp.width * fill * st.z;
-    const h = bmp.height * fill * st.z;
-    const lx = Math.abs(w - VIEW) / 2;
-    const ly = Math.abs(h - VIEW) / 2;
+    const lx = Math.abs(bmp.width * fill * st.z - VW) / 2;
+    const ly = Math.abs(bmp.height * fill * st.z - VH) / 2;
     st.x = Math.min(lx, Math.max(-lx, st.x));
     st.y = Math.min(ly, Math.max(-ly, st.y));
   };
-  const draw = (cv, size) => {
-    const k = size / VIEW;
+  const draw = (cv, k) => {
     const ctx = cv.getContext('2d');
-    ctx.clearRect(0, 0, size, size);
+    ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.imageSmoothingQuality = 'high';
     const w = bmp.width * fill * st.z * k;
     const h = bmp.height * fill * st.z * k;
-    ctx.drawImage(bmp, size / 2 + st.x * k - w / 2, size / 2 + st.y * k - h / 2, w, h);
+    ctx.drawImage(bmp, cv.width / 2 + st.x * k - w / 2, cv.height / 2 + st.y * k - h / 2, w, h);
   };
   clamp();
   const v = await openDialog({
-    title: 'Zoom & crop logo',
+    title: o.title,
     body: `
       <div class="crop-wrap">
-        <div class="crop-view"><canvas width="${VIEW * 2}" height="${VIEW * 2}"></canvas><span class="crop-mask" aria-hidden="true"></span></div>
-        <label class="crop-zoom"><span>Zoom</span><input type="range" min="${minZ.toFixed(3)}" max="5" step="0.01" value="${st.z}" aria-label="Zoom"></label>
-        <div class="crop-btns"><button type="button" class="btn ghost sm" data-crop="fit">Fit whole logo</button><button type="button" class="btn ghost sm" data-crop="fill">Fill square</button></div>
-        <p class="hint">Drag to move. The rounded outline shows how guests see it.</p>
+        <div class="crop-view crop-${o.mask}" style="width:${VW}px;height:${VH}px"><canvas width="${VW * 2}" height="${VH * 2}"></canvas><span class="crop-mask" aria-hidden="true"></span></div>
+        <label class="crop-zoom" style="width:${VW}px"><span>Zoom</span><input type="range" min="${minZ.toFixed(3)}" max="5" step="0.01" value="${st.z}" aria-label="Zoom"></label>
+        <div class="crop-btns">${o.btns}</div>
+        <p class="hint">${o.hint}</p>
       </div>`,
-    buttons: [{ label: 'Cancel', value: 'no', kind: 'ghost' }, { label: 'Use logo', value: 'yes', submit: true }],
+    buttons: [{ label: 'Cancel', value: 'no', kind: 'ghost' }, { label: o.use, value: 'yes', submit: true }],
     onOpen: (d) => {
       canvas = d.querySelector('canvas');
       const range = d.querySelector('input[type=range]');
-      const paint = () => { clamp(); range.value = st.z; draw(canvas, VIEW * 2); };
+      const paint = () => { clamp(); range.value = st.z; draw(canvas, 2); };
       paint();
       range.oninput = () => { st.z = Number(range.value); paint(); };
       d.querySelectorAll('[data-crop]').forEach((b) => { b.onclick = () => { st.z = b.dataset.crop === 'fit' ? minZ : 1; st.x = 0; st.y = 0; paint(); }; });
@@ -1879,9 +1902,9 @@ async function cropLogo(source, prev) {
   });
   if (v !== 'yes') { bmp.close?.(); return null; }
   const out = document.createElement('canvas');
-  out.width = OUT;
-  out.height = OUT;
-  draw(out, OUT);
+  out.width = o.ow;
+  out.height = o.oh;
+  draw(out, o.ow / VW);
   bmp.close?.();
   return { blob: await canvasToBlob(out), state: { ...st } };
 }

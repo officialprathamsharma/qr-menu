@@ -439,12 +439,16 @@ main.view.wide { max-width: 1120px; }
 .p-sec.first { margin-top: 0; }
 /* Logo zoom & crop */
 .crop-wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.crop-view { position: relative; width: 260px; height: 260px; border-radius: 14px; overflow: hidden; touch-action: none;
+.crop-view { position: relative; border-radius: 14px; overflow: hidden; touch-action: none;
   background: repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50% / 20px 20px; }
-.crop-view canvas { width: 260px; height: 260px; display: block; cursor: grab; }
+.crop-view canvas { width: 100%; height: 100%; display: block; cursor: grab; }
 .crop-view canvas:active { cursor: grabbing; }
 .crop-mask { position: absolute; inset: 0; border-radius: 27%; box-shadow: 0 0 0 2px #fff9, 0 0 0 999px #0005; pointer-events: none; }
-.crop-zoom { display: flex; align-items: center; gap: 10px; width: 260px; font-size: 13px; color: var(--muted); }
+.crop-cover { max-width: 100%; height: auto !important; aspect-ratio: 16 / 9; }
+.crop-cover canvas { width: 100%; height: 100%; }
+/* Wide screens show the middle band of the 16:9 cover (about 3.2:1). */
+.crop-cover .crop-mask { border-radius: 0; inset: 22% 0; box-shadow: none; border-block: 2px dashed #fffc; }
+.crop-zoom { display: flex; align-items: center; gap: 10px; max-width: 100%; font-size: 13px; color: var(--muted); }
 .crop-zoom input { flex: 1; accent-color: var(--accent, #d4a373); }
 .crop-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .logo-edit { flex-wrap: wrap; }
