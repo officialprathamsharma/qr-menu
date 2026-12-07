@@ -86,7 +86,12 @@ UPI ID and the order total filled in, so the money goes straight to the restaura
 tells a website whether a payment went through, so the guest taps "I've paid" (`order_pay()`), the order card shows
 "Says paid by UPI: please check" and rings, and staff tap **Mark paid** after checking their UPI app. Guests can't mark
 an order paid; only the owner's login or a super admin can. Needs
-[`upi-payments.sql`](upi-payments.sql). Use a business UPI ID: UPI apps often block website payments to personal IDs.
+[`upi-payments.sql`](upi-payments.sql). Use a business UPI ID: UPI apps often block website payments to personal IDs. A guest who orders more than once sees all
+their orders from that phone (kept 12 hours) and pays the unpaid ones in one UPI payment.
+
+**Guest name and phone** (table orders): the cart asks for both (remembered on the guest's phone); they show on the order
+card (tap to call), the KOT, alerts and the CSV export. Needs [`guest-details.sql`](guest-details.sql) (run once, after
+sizes.sql; it replaces `place_order`).
 
 **Printing**: every order has Print; **Auto-print** (Orders tab, saved per device) prints each new order by itself. For
 no print dialog, the Orders tab offers a Windows launcher and a Mac command that open Chrome with `--kiosk-printing`

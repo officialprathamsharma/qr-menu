@@ -124,7 +124,7 @@ function onNewOrder(o) {
   if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
     try {
       new Notification(`New order #${o.number}${o.table_no ? ` · ${placeLabel(o.table_no)}` : ''}`, {
-        body: `${itemsText(o)} · ${ctx.fmt(o.subtotal)}`, tag: o.id, requireInteraction: true,
+        body: `${o.guest_name ? `${o.guest_name}: ` : ''}${itemsText(o)} · ${ctx.fmt(o.subtotal)}`, tag: o.id, requireInteraction: true,
       });
     } catch { /* some browsers only allow notifications from a service worker */ }
   }
@@ -616,12 +616,18 @@ async function testPush() {
 
 const serviceEnabled = (m) => m.service?.enabled ?? Boolean(m.ordering?.enabled);
 
+const phoneText = (p) => (p ? String(p).replace(/(\d{5})(\d{5})/, '$1 $2') : '');
+const guestLine = (o) => (o.guest_name || o.guest_phone
+  ? `<p class="guest">${esc(o.guest_name || 'Guest')}${o.guest_phone ? ` · <a href="tel:+91${esc(o.guest_phone)}">${esc(phoneText(o.guest_phone))}</a>` : ''}</p>`
+  : '');
+
 function orderCard(o) {
   const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', 'Mark ready', '']], ready: [['served', 'Served', '']] }[o.status] || [];
   return `
     <article class="order-card st-${o.status}${o.pay ? ` pay-${o.pay}` : ''}" data-order="${esc(o.id)}">
       <header><b>#${esc(o.number)}</b>${o.table_no ? `<span class="tbl">${esc(placeLabel(o.table_no))}</span>` : ''}
         <span class="when" title="${esc(timeStr(o.created_at))}">${esc(ago(o.created_at))}</span></header>
+      ${guestLine(o)}
       <ul>${o.items.map((i) => `<li><span class="q">${i.qty}×</span>${esc(i.name)}</li>`).join('')}</ul>
       ${o.note ? `<p class="note">“${esc(o.note)}”</p>` : ''}
       ${o.status !== 'cancelled' && o.pay ? `<div class="pay-row">${payTag(o)}${o.pay === 'paid' ? '<button class="icon-txt" data-pay="upi_claimed">Undo</button>' : `<button class="btn sm ok" data-pay="paid">Mark paid</button>`}</div>` : ''}
@@ -643,7 +649,8 @@ function printKot(o) {
     <style>body{font:14px/1.4 monospace;margin:0;padding:10px;width:72mm}h1{font-size:18px;margin:0}
     .r{display:flex;justify-content:space-between}hr{border:0;border-top:1px dashed #000}@page{margin:0}</style></head><body>
     <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${o.table_no ? `${esc(placeLabel(o.table_no))}` : ''}</b></div>
-    <div>${esc(new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST }))}</div><hr>
+    <div>${esc(new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST }))}</div>
+    ${o.guest_name || o.guest_phone ? `<div>${esc(o.guest_name || '')}${o.guest_phone ? ` · ${esc(phoneText(o.guest_phone))}` : ''}</div>` : ''}<hr>
     ${o.items.map((i) => `<div class="r"><span>${i.qty} × ${esc(i.name)}</span><span>${esc(ctx.fmt(i.price * i.qty))}</span></div>`).join('')}
     ${o.note ? `<hr><div>Note: ${esc(o.note)}</div>` : ''}<hr><div class="r"><b>Total</b><b>${esc(ctx.fmt(o.subtotal))}</b></div></body></html>`;
   const f = document.createElement('iframe');
@@ -659,10 +666,10 @@ function printKot(o) {
 
 const PAY_CSV = { paid: 'UPI, confirmed', upi_claimed: 'UPI, not confirmed', upi_pending: 'UPI, not paid' };
 function downloadCsv(list, filename) {
-  const rows = [['Date', 'Time', 'Order #', 'Table', 'Item', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
+  const rows = [['Date', 'Time', 'Order #', 'Table', 'Name', 'Phone', 'Item', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
   for (const o of [...list].sort((a, b) => new Date(a.created_at) - new Date(b.created_at))) {
     for (const i of o.items) {
-      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, o.table_no || '', i.name, i.qty, i.price, i.qty * i.price,
+      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, o.table_no || '', o.guest_name || '', o.guest_phone || '', i.name, i.qty, i.price, i.qty * i.price,
         o.subtotal, o.status, PAY_CSV[o.pay] || '', o.punched ? 'Yes' : 'No', o.note || '']);
     }
   }

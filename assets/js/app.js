@@ -1513,7 +1513,8 @@ const canWaOrder = () => Boolean(waCfg().enabled) && waPhone().length >= 11;
 const orderMode = () => (canTableOrder() ? 'table' : canWaOrder() ? 'wa' : '');
 const canOrder = () => Boolean(orderMode()) && !ordersPaused();
 const cartKey = `cart:${slug}`;
-const lastKey = `order:${slug}`;
+const lastKey = `order:${slug}`; // the older single-order key, read once and moved into ordersKey
+const ordersKey = `orders:${slug}`;
 const cartCount = () => [...cart.values()].reduce((a, b) => a + b, 0);
 const cartTotal = () => [...cart].reduce((sum, [k, q]) => sum + (lineOf(k)?.price || 0) * q, 0);
 const cartLines = () => [...cart].map(([k, q]) => ({ ...lineOf(k), q })).filter((x) => x.d);
@@ -1585,12 +1586,25 @@ function onAddClick(e, el) {
   syncCartBar();
 }
 
-function lastOrder() {
+/* Every table order placed from this phone at this restaurant, newest first, kept for 12 hours, so a guest who
+   orders twice can follow and pay for both. */
+function myOrders() {
+  let list = [];
+  try { list = JSON.parse(pref.get(ordersKey) || '[]'); } catch { /* ignore */ }
+  if (!Array.isArray(list)) list = [];
   try {
-    const o = JSON.parse(pref.get(lastKey) || 'null');
-    return o && Date.now() - o.at < 4 * 3600e3 ? o : null; // forget after 4 hours
-  } catch { return null; }
+    const old = JSON.parse(pref.get(lastKey) || 'null');
+    if (old?.id && !list.some((o) => o.id === old.id)) list.push(old);
+  } catch { /* ignore */ }
+  return list.filter((o) => o?.id && Date.now() - o.at < 12 * 3600e3).sort((a, b) => b.at - a.at).slice(0, 12);
 }
+function saveOrders(list) { pref.set(ordersKey, JSON.stringify(list)); pref.set(lastKey, 'null'); }
+function saveOrder(o) { saveOrders([o, ...myOrders().filter((x) => x.id !== o.id)]); }
+const orderActive = (o) => !['served', 'cancelled'].includes(o.status);
+// Still owes money by UPI (the restaurant takes UPI and staff haven't confirmed it).
+const orderUnpaid = (o) => tableUpiOn() && o.status !== 'cancelled' && o.pay !== 'paid';
+// Served orders that weren't paid by UPI stay for 3 hours (most of those were paid at the counter).
+const ordersToShow = () => myOrders().filter((o) => orderActive(o) || (orderUnpaid(o) && Date.now() - o.at < 3 * 3600e3));
 
 const STATUS = {
   new: ['Sent to the counter', 'Waiting for the team to confirm.'],
@@ -1604,8 +1618,9 @@ function syncCartBar() {
   const bar = $('#cartbar');
   if (!bar) return;
   const n = cartCount();
-  const last = lastOrder();
-  const showStatus = !n && last && !['served', 'cancelled'].includes(last.status);
+  const open = ordersToShow();
+  const last = open[0];
+  const showStatus = !n && Boolean(last);
   // Ordering paused by the opening notice: a quiet bar that reopens it.
   if (ordersPaused() && orderMode()) {
     bar.hidden = false;
@@ -1618,7 +1633,9 @@ function syncCartBar() {
   if (bar.hidden) return;
   $('#open-cart').innerHTML = n
     ? `<span class="cb-count">${n}</span><span class="cb-label">${n === 1 ? 'item' : 'items'} · ${esc(fmtPrice(cartTotal()))}</span><span class="cb-go">View order ${icons.arrow}</span>`
-    : `<span class="cb-label">Order #${esc(last.number)} · ${esc(STATUS[last.status]?.[0] || 'Sent')}</span><span class="cb-go">Track ${icons.arrow}</span>`;
+    : open.length > 1
+      ? `<span class="cb-label">${open.length} orders · ${esc(open.some(orderUnpaid) ? 'Pay or track' : 'Track')}</span><span class="cb-go">View ${icons.arrow}</span>`
+      : `<span class="cb-label">Order #${esc(last.number)} · ${esc(STATUS[last.status]?.[0] || 'Sent')}</span><span class="cb-go">Track ${icons.arrow}</span>`;
 }
 
 function cartHtml() {
@@ -1636,6 +1653,8 @@ function cartHtml() {
         <textarea id="order-note" rows="2" maxlength="300" placeholder="Less sugar, no onion, extra hot…">${esc(state.orderNote || '')}</textarea></label>
       ${tableNo ? `<p class="cart-table">${icons.dish}${esc(placeLabel(tableNo))}</p>` : `
         <label class="cart-field">Table or room number<input id="order-table" maxlength="12" autocomplete="off" value="${esc(state.orderTable || '')}" placeholder="e.g. 7 or Room 104"></label>`}
+      <label class="cart-field">Your name<input id="g-name" autocomplete="name" maxlength="60" value="${esc(guest().name || '')}" placeholder="e.g. Riya Sharma"></label>
+      <label class="cart-field">Phone number<input id="g-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" value="${esc(guest().phone || '')}" placeholder="10-digit mobile number"></label>
       <p class="cart-err" id="order-err" role="alert"></p>
       <button type="button" class="btn place" id="place-order">Place order · ${esc(fmtPrice(cartTotal()))}</button>
       <p class="cart-foot">${tableUpiOn() ? 'Pay by UPI after you order, or at the counter.' : "You'll pay at the counter."} ${data.footerNote ? esc(data.footerNote) : ''}</p>
@@ -1666,7 +1685,7 @@ function guest() {
 function keepGuest() {
   if (!$('#g-name')) return;
   const g = guest();
-  g.name = $('#g-name').value; g.phone = $('#g-phone').value; g.address = $('#g-address').value;
+  g.name = $('#g-name').value; g.phone = $('#g-phone')?.value ?? g.phone; g.address = $('#g-address')?.value ?? g.address;
   g.pay = $('input[name=g-pay]:checked')?.value || g.pay;
   state.orderNote = $('#order-note')?.value ?? state.orderNote;
   pref.set(guestKey, JSON.stringify({ name: g.name, phone: g.phone, address: g.address }));
@@ -1751,6 +1770,13 @@ function waCartHtml(lines) {
     </div>`;
 }
 
+/** A 10-digit Indian mobile number from what the guest typed (drops +91 / 0), or '' if it isn't one. */
+function tenDigits(v) {
+  let digits = String(v || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  return digits.length === 10 ? digits : '';
+}
+
 function sendWhatsApp() {
   keepGuest();
   const g = guest();
@@ -1808,6 +1834,11 @@ async function placeOrder() {
   const err = $('#order-err');
   const table = tableNo || $('#order-table')?.value.trim();
   if (!table) { err.textContent = 'Please enter your table or room number.'; $('#order-table')?.focus(); return; }
+  keepGuest();
+  const name = (guest().name || '').trim();
+  const phone = tenDigits(guest().phone);
+  if (!name) { err.textContent = 'Please enter your name.'; $('#g-name')?.focus(); return; }
+  if (!phone) { err.textContent = 'Please enter a 10-digit phone number.'; $('#g-phone')?.focus(); return; }
   btn.disabled = true;
   btn.textContent = 'Sending…';
   err.textContent = '';
@@ -1818,9 +1849,11 @@ async function placeOrder() {
       p_table: table,
       p_items: cartLines().map(({ d, size, q }) => ({ id: d.id, qty: q, ...(size ? { size } : {}) })),
       p_note: $('#order-note')?.value || null,
+      p_name: name,
+      p_phone: phone,
     });
     if (error) throw new Error(error.message.replace(/^.*?:\s*/, '') || 'Could not send your order.');
-    pref.set(lastKey, JSON.stringify({ id: res.id, number: res.number, total: res.total, status: 'new', at: Date.now() }));
+    saveOrder({ id: res.id, number: res.number, total: res.total, status: 'new', pay: null, table, at: Date.now() });
     cart.clear();
     saveCart();
     state.orderNote = '';
@@ -1849,11 +1882,14 @@ const UPI_APPS = [
 // Android apps, so each button opens that exact app (a plain upi:// link opens the phone's default UPI app,
 // which can be WhatsApp Pay).
 const UPI_ANDROID = { gpay: 'com.google.android.apps.nbu.paisa.user', phonepe: 'com.phonepe.app', paytm: 'net.one97.paytm' };
-function tableUpiLink(o, app) {
+function tableUpiLink(due, app) {
   const p = data.payments;
+  const total = due.reduce((a, o) => a + Number(o.total || 0), 0);
+  const place = tableNo || due[0]?.table;
+  const nums = due.map((o) => o.number).reverse().join('+');
   const q = new URLSearchParams({
-    pa: p.upi, pn: (p.name || data.name || '').slice(0, 40), am: Number(o.total).toFixed(2), cu: 'INR',
-    tn: `${(data.name || 'Order').slice(0, 30)} order ${o.number}${tableNo ? ` ${placeLabel(tableNo)}` : ''}`.slice(0, 60),
+    pa: p.upi, pn: (p.name || data.name || '').slice(0, 40), am: total.toFixed(2), cu: 'INR',
+    tn: `${(data.name || 'Order').slice(0, 30)} order${due.length > 1 ? 's' : ''} ${nums}${place ? ` ${placeLabel(place)}` : ''}`.slice(0, 60),
   }).toString().replace(/\+/g, '%20').replace(/%40/g, '@');
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const android = /Android/i.test(navigator.userAgent);
@@ -1867,103 +1903,144 @@ function tableUpiLink(o, app) {
     upi: `upi://pay?${q}`,
   }[app];
 }
-function tablePayHtml(o) {
-  const total = esc(rupees(o.total));
-  if (!tableUpiOn() || o.status === 'cancelled') return `<p class="muted small">Total ${total} · pay at the counter</p>`;
-  if (o.pay === 'paid') return `<p class="upi-done">${icons.check}<span>Paid ${total} by UPI. Thank you!</span></p>`;
-  if (o.pay === 'upi_claimed' && !state.upiAgain) {
+// Orders the guest can pay for now: not cancelled, not confirmed paid, and not already reported paid
+// (unless they said the payment didn't go through).
+const dueOrders = (list) => list.filter((o) => orderUnpaid(o) && (o.pay !== 'upi_claimed' || state.upiAgain));
+const sumOf = (list) => list.reduce((a, o) => a + Number(o.total || 0), 0);
+const numsText = (list) => list.map((o) => `#${o.number}`).reverse().join(' and ');
+
+/** One payment for every unpaid order on this phone, so ordering twice still means paying once. */
+function tablePayHtml(list) {
+  const live = list.filter((o) => o.status !== 'cancelled');
+  if (!live.length) return '';
+  const total = esc(rupees(sumOf(live)));
+  if (!tableUpiOn()) return `<p class="muted small">Total ${total} · pay at the counter</p>`;
+  const due = dueOrders(live);
+  if (!due.length) {
+    if (live.every((o) => o.pay === 'paid')) return `<p class="upi-done">${icons.check}<span>Paid ${total} by UPI. Thank you!</span></p>`;
+    const sent = live.filter((o) => o.pay === 'upi_claimed');
     return `
       <div class="upi-pay sent">
-        <p><b>Payment of ${total} sent.</b> The staff will confirm it in a moment.</p>
+        <p><b>Payment of ${esc(rupees(sumOf(sent)))} sent.</b> The staff will confirm it in a moment.</p>
         <button type="button" class="link-btn" data-upi-again>It didn't go through? Pay again</button>
       </div>`;
   }
   const p = data.payments;
-  const tapped = state.upiTapped === o.id;
+  const amount = esc(rupees(sumOf(due)));
+  const tapped = state.upiTapped && due.some((o) => o.id === state.upiTapped);
   return `
     <div class="upi-pay">
-      <p class="upi-h">Pay ${total} by UPI</p>
-      <p class="muted small">Opens your UPI app with the amount filled in. Paid to <b>${esc(p.name || data.name || '')}</b> · ${esc(p.upi)}</p>
+      <p class="upi-h">Pay ${amount} by UPI</p>
+      <p class="muted small">${due.length > 1 ? `For orders ${esc(numsText(due))}. ` : ''}Opens your UPI app with the amount filled in. Paid to <b>${esc(p.name || data.name || '')}</b> · ${esc(p.upi)}</p>
       <div class="upi-apps">
-        ${UPI_APPS.map(([k, l]) => `<a class="btn ${k === 'upi' ? 'ghost' : ''} sm" data-upi-app="${k}" href="${esc(tableUpiLink(o, k))}">${esc(l)}</a>`).join('')}
+        ${UPI_APPS.map(([k, l]) => `<a class="btn ${k === 'upi' ? 'ghost' : ''} sm" data-upi-app="${k}" href="${esc(tableUpiLink(due, k))}">${esc(l)}</a>`).join('')}
       </div>
-      <button type="button" class="btn ${tapped ? '' : 'ghost'} upi-paid-btn" data-upi-paid>I've paid ${total}</button>
+      <button type="button" class="btn ${tapped ? '' : 'ghost'} upi-paid-btn" data-upi-paid>I've paid ${amount}</button>
       <p class="muted small">No UPI? Pay at the counter. <button type="button" class="link-btn" data-copy="${esc(p.upi)}">Copy UPI ID</button></p>
       <p class="upi-err" role="alert"></p>
     </div>`;
 }
 function rerenderStatus() {
-  const o = lastOrder();
-  if (o && $('#sheet').dataset.kind === 'status') $('#sheet .sheet-scroll').innerHTML = statusHtml(o);
+  if ($('#sheet').dataset.kind === 'status') $('#sheet .sheet-scroll').innerHTML = statusHtml(ordersToShow());
 }
 async function orderPay(o, payState) {
   const sb = await getSupabase();
   const { data: res, error } = await sb.rpc('order_pay', { p_id: o.id, p_state: payState });
   if (error) throw new Error(error.message.replace(/^.*?:\s*/, '') || 'Something went wrong.');
   o.pay = res?.pay ?? payState;
-  pref.set(lastKey, JSON.stringify(o));
+  saveOrder(o);
 }
 function onUpiApp() {
   // The link itself opens the UPI app; this just tells the staff a UPI payment is on its way.
-  const o = lastOrder();
-  if (!o) return;
-  state.upiTapped = o.id;
-  if (!o.pay) orderPay(o, 'upi_pending').catch(() => {});
+  const due = dueOrders(ordersToShow());
+  if (!due.length) return;
+  state.upiTapped = due[0].id;
+  for (const o of due) if (!o.pay) orderPay(o, 'upi_pending').catch(() => {});
   setTimeout(rerenderStatus, 400); // "I've paid" turns solid for when they come back
 }
 async function claimUpiPaid() {
-  const o = lastOrder();
-  if (!o) return;
+  const due = dueOrders(ordersToShow());
+  if (!due.length) return;
   const btn = $('#sheet [data-upi-paid]');
   const err = $('#sheet .upi-err');
   if (btn) { btn.disabled = true; btn.textContent = 'Telling the staff…'; }
   try {
-    await orderPay(o, 'upi_claimed');
+    for (const o of due) await orderPay(o, 'upi_claimed');
     state.upiAgain = false;
     rerenderStatus();
   } catch (e) {
-    if (err) err.textContent = navigator.onLine === false ? "You're offline. Check your connection and try again." : e.message;
-    if (btn) { btn.disabled = false; btn.textContent = `I've paid ${rupees(o.total)}`; }
+    rerenderStatus();
+    const err2 = $('#sheet .upi-err');
+    if (err2) err2.textContent = navigator.onLine === false ? "You're offline. Check your connection and try again." : e.message;
   }
 }
 
 let statusTimer;
-function statusHtml(o) {
-  const [title, sub] = STATUS[o.status] || STATUS.new;
-  const steps = ['new', 'accepted', 'ready', 'served'];
-  const at = steps.indexOf(o.status);
-  return `
+const PAY_TAG = { paid: 'Paid', upi_claimed: 'Payment sent' };
+function stepsHtml(o) {
+  const at = ['new', 'accepted', 'ready', 'served'].indexOf(o.status);
+  return o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`;
+}
+function statusHtml(list) {
+  const place = tableNo || list[0]?.table;
+  if (list.length <= 1) {
+    const o = list[0];
+    if (!o) return `<div class="sheet-body order-status"><h2 id="sheet-title">No open orders</h2><button type="button" class="btn ghost" data-reorder>Back to the menu</button></div>`;
+    const [title, sub] = STATUS[o.status] || STATUS.new;
+    return `
     <div class="sheet-body order-status">
-      <p class="eyebrow">Order #${esc(o.number)}${tableNo ? ` · ${esc(placeLabel(tableNo))}` : ''}</p>
+      <p class="eyebrow">Order #${esc(o.number)}${place ? ` · ${esc(placeLabel(place))}` : ''}</p>
       <h2 id="sheet-title">${esc(title)}</h2>
       <p class="muted">${esc(sub)}</p>
-      ${o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`}
-      ${tablePayHtml(o)}
+      ${stepsHtml(o)}
+      ${tablePayHtml(list)}
+      <button type="button" class="btn ghost" data-reorder>Back to the menu</button>
+    </div>`;
+  }
+  return `
+    <div class="sheet-body order-status">
+      <p class="eyebrow">${list.length} orders${place ? ` · ${esc(placeLabel(place))}` : ''}</p>
+      <h2 id="sheet-title">Your orders</h2>
+      <ul class="my-orders">${list.map((o) => `
+        <li class="mo st-${esc(o.status)}">
+          <div class="mo-top"><b>Order #${esc(o.number)}</b><span>${esc(rupees(o.total))}</span></div>
+          <p class="mo-st">${esc((STATUS[o.status] || STATUS.new)[0])}${tableUpiOn() && PAY_TAG[o.pay] && o.status !== 'cancelled' ? ` · <span class="mo-pay">${PAY_TAG[o.pay]}</span>` : ''}</p>
+          ${stepsHtml(o)}
+        </li>`).join('')}
+      </ul>
+      ${tablePayHtml(list)}
       <button type="button" class="btn ghost" data-reorder>Back to the menu</button>
     </div>`;
 }
 
 function openOrderStatus(replace = false) {
-  const o = lastOrder();
-  if (!o) return;
-  openSheet(statusHtml(o), { kind: 'status', replace });
+  if (!ordersToShow().length) return;
+  openSheet(statusHtml(ordersToShow()), { kind: 'status', replace });
   clearInterval(statusTimer);
+  const done = (o) => o.status === 'cancelled' || (o.status === 'served' && (!tableUpiOn() || o.pay === 'paid'));
   const poll = async () => {
     if (!state.sheetOpen || $('#sheet').dataset.kind !== 'status') return clearInterval(statusTimer);
     if (document.hidden) return;
+    const list = ordersToShow();
+    let changed = false;
     try {
       const sb = await getSupabase();
-      const { data: st } = await sb.rpc('order_status', { p_id: o.id });
-      if (st?.status && (st.status !== o.status || (st.pay ?? null) !== (o.pay ?? null))) {
-        o.status = st.status;
-        o.pay = st.pay ?? null;
-        pref.set(lastKey, JSON.stringify(o));
-        $('#sheet .sheet-scroll').innerHTML = statusHtml(o);
-        syncCartBar();
-        if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(120);
+      for (const o of list.filter((x) => !done(x))) {
+        const { data: st } = await sb.rpc('order_status', { p_id: o.id });
+        if (st?.status && (st.status !== o.status || (st.pay ?? null) !== (o.pay ?? null))) {
+          o.status = st.status;
+          o.pay = st.pay ?? null;
+          saveOrder(o);
+          changed = true;
+        }
       }
-      if (o.status === 'cancelled' || (o.status === 'served' && (!tableUpiOn() || o.pay === 'paid'))) clearInterval(statusTimer);
     } catch { /* try again next tick */ }
+    if (changed) {
+      $('#sheet .sheet-scroll').innerHTML = statusHtml(list);
+      syncCartBar();
+      if (navigator.vibrate && navigator.userActivation?.hasBeenActive) navigator.vibrate(120);
+    }
+    if (list.every(done)) clearInterval(statusTimer);
   };
   statusTimer = setInterval(poll, 8000);
   poll();

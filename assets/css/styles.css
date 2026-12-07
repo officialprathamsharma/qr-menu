@@ -556,6 +556,13 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 .steps li.done { color: var(--text); font-weight: 600; }
 .steps li.done::before { background: var(--primary); border-color: var(--primary); }
 .order-status .btn { width: 100%; margin-top: 14px; border-radius: var(--radius); }
+.my-orders { list-style: none; display: grid; gap: 10px; margin: 16px 0 6px; }
+.my-orders .mo { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px 4px; }
+.my-orders .mo.st-cancelled { opacity: 0.6; padding-bottom: 12px; }
+.mo-top { display: flex; justify-content: space-between; gap: 10px; }
+.mo-st { font-size: var(--fs-sm); color: var(--muted); margin-top: 2px; }
+.mo-pay { color: var(--text); font-weight: 600; }
+.my-orders .steps { margin: 12px 0 10px; }
 
 .cart-h { font: 700 17px/1.2 var(--display); margin-top: 18px; }
 .cart-note { margin-top: 4px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }

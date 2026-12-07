@@ -279,6 +279,8 @@ main.view { max-width: 980px; margin: 0 auto; padding: var(--space-5) var(--spac
 .order-card ul { list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 14px; }
 .order-card .q { display: inline-block; min-width: 28px; font-weight: 700; color: var(--primary); }
 .order-card .note { font-size: var(--fs-sm); color: var(--warn); }
+.order-card .guest { font-size: var(--fs-sm); font-weight: 600; margin-top: 2px; }
+.order-card .guest a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .order-card footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .order-card .total { font-weight: 700; }
 .order-card .btn.sm { margin: 0; }
