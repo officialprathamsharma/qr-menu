@@ -6,11 +6,22 @@
    ========================================================== */
 import { loadMenu, withResolvedMedia, supabaseEnabled, getSupabase } from './store.js';
 import { parseQuery, mergeFilters, hasFilters, matchDish, scoreDish } from './search.js';
+import { placeLabel as venuePlace, venueType, roomId } from './venue.js';
 
 const params = new URLSearchParams(location.search);
 // Each restaurant's menu lives at ?r=<slug>. Without one, show NomNom's own page (never someone's menu).
 const slug = (params.get('r') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
-const tableNo = (params.get('t') || '').replace(/[^\w-]/g, '').slice(0, 8);
+const tableNo = (params.get('t') || '').replace(/[^\w-]/g, '').slice(0, 12);
+const ua = navigator.userAgent;
+const openedIn = /Instagram/i.test(ua) ? 'instagram' : /FBAN|FBAV|FB_IAB|FBIOS/i.test(ua) ? 'facebook' : /WhatsApp/i.test(ua) ? 'whatsapp'
+  : /instagram\./i.test(document.referrer) ? 'instagram' : /facebook\.|fb\.me/i.test(document.referrer) ? 'facebook' : /whatsapp\./i.test(document.referrer) ? 'whatsapp' : null;
+// Where the guest is. A table/room card (has t) or the restaurant's main QR / plain menu link (?r=slug, which some
+// restaurants have printed) is treated as being at the venue: table ordering works and a missing table is asked for.
+// A shared link is not: one marked &s=link (the dashboard's "share link"), or one opened inside Instagram or Facebook
+// (or WhatsApp's in-app browser). Those guests aren't asked for a table and can't place a table order (they can
+// still order on WhatsApp if the restaurant takes WhatsApp orders).
+const sharedLink = !tableNo && (params.get('s') === 'link' || Boolean(openedIn));
+const fromQr = !sharedLink;
 const source = params.get('source') === 'local' ? 'local' : undefined;
 
 const conn = navigator.connection;
@@ -181,6 +192,23 @@ async function init() {
   if (isDesktop() && !params.has('preview')) renderGate();
   else { renderMenu(); scheduleNotice(); }
   hideSplash();
+  logVisit();
+}
+
+/* Count this visit for the restaurant's scan numbers (needs scans-and-stats.sql). Once per phone per 30 minutes;
+   owner previews aren't counted. Never blocks the menu. */
+async function logVisit() {
+  if (menuSource !== 'supabase' || !supabaseEnabled() || params.has('preview') || params.has('source')) return;
+  const key = `visit:${slug}`;
+  try {
+    const last = Number(sessionStorage.getItem(key) || pref.get(key) || 0);
+    if (Date.now() - last < 30 * 60e3) return;
+    sessionStorage.setItem(key, String(Date.now())); pref.set(key, String(Date.now()));
+  } catch { /* count it */ }
+  try {
+    const sb = await getSupabase();
+    await sb.rpc('log_visit', { p_slug: slug, p_kind: fromQr ? 'qr' : 'link', p_place: tableNo || null, p_app: fromQr ? null : openedIn });
+  } catch { /* not counted */ }
 }
 
 /* ---------- Opening notice (owner switches it on: timings, "busy", "closed") ----------
@@ -395,6 +423,7 @@ function renderMenu() {
         ${logoHtml()}
         <div class="mast-chips">
           ${data.wifi?.ssid ? `<button type="button" class="table-chip" id="wifi-chip" aria-haspopup="dialog">${icons.wifi}Wi-Fi</button>` : ''}
+          ${!tableNo && scanToOrder() ? `<span class="table-chip quiet">${icons.dish}Scan the QR at your ${venueType(data) === 'hotel' ? 'room' : venueType(data) === 'hotel_restaurant' ? 'table or room' : 'table'} to order</span>` : ''}
           ${tableNo ? serviceOn() ? `<button type="button" class="table-chip" id="service-chip" aria-haspopup="dialog">${icons.bell}${esc(placeLabel(tableNo))} · Service</button>` : `<span class="table-chip">${icons.dish}${esc(placeLabel(tableNo))}</span>` : ''}
         </div>
       </div>
@@ -1326,6 +1355,8 @@ function bindSheet() {
     if (upiApp) return onUpiApp(upiApp);
     if (e.target.closest('[data-upi-paid]')) return claimUpiPaid();
     if (e.target.closest('[data-upi-again]')) { state.upiAgain = true; return rerenderStatus(); }
+    const pk = e.target.closest('input[name=place-kind]');
+    if (pk) { state.orderPlaceKind = pk.value; return refreshCartSheet(); }
     const xpick = e.target.closest('input[data-xpick]');
     if (xpick) return onExtraPick(xpick);
     const payPick = e.target.closest('input[name=g-pay]');
@@ -1528,8 +1559,10 @@ function priceText(d) {
   return `from ${fmtPrice(Math.min(...d.sizes.map((x) => Number(x.price) || 0)))}`;
 }
 // "7" reads "Table 7"; a QR labelled "Room 104" or "room111" keeps its own name.
-const placeLabel = (t) => (/^\d+$/.test(String(t).trim()) ? `Table ${t}` : String(t).replace(/^room\s*/i, 'Room '));
-const canTableOrder = () => Boolean(data?.ordering?.enabled) && menuSource === 'supabase' && supabaseEnabled();
+const placeLabel = (t) => venuePlace(t, data);
+const canTableOrder = () => Boolean(data?.ordering?.enabled) && menuSource === 'supabase' && supabaseEnabled() && fromQr && venueType(data) !== 'delivery';
+// Table ordering is on, but this guest came from a shared link: tell them how to order instead of hiding it silently.
+const scanToOrder = () => Boolean(data?.ordering?.enabled) && !fromQr && venueType(data) !== 'delivery' && !canWaOrder();
 // WhatsApp Ordering (e.g. cloud kitchens), switched on by the owner or NomNom: the cart is sent to the restaurant on WhatsApp.
 const waCfg = () => data?.whatsappOrdering || {};
 const waPhone = () => String(waCfg().phone || '').replace(/\D/g, '').replace(/^0+/, '').replace(/^(?=\d{10}$)/, '91');
@@ -1705,8 +1738,7 @@ function cartHtml() {
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(cartTotal()))}</strong></div>
       <label class="cart-field">Notes for the kitchen <small>(optional)</small>
         <textarea id="order-note" rows="2" maxlength="300" placeholder="Less sugar, no onion, extra hot…">${esc(state.orderNote || '')}</textarea></label>
-      ${tableNo ? `<p class="cart-table">${icons.dish}${esc(placeLabel(tableNo))}</p>` : `
-        <label class="cart-field">Table or room number<input id="order-table" maxlength="12" autocomplete="off" value="${esc(state.orderTable || '')}" placeholder="e.g. 7 or Room 104"></label>`}
+      ${tableNo ? `<p class="cart-table">${icons.dish}${esc(placeLabel(tableNo))}</p>` : placeFieldHtml()}
       <label class="cart-field">Your name<input id="g-name" autocomplete="name" maxlength="60" value="${esc(guest().name || '')}" placeholder="e.g. Riya Sharma"></label>
       <label class="cart-field">Phone number<input id="g-phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="16" value="${esc(guest().phone || '')}" placeholder="10-digit mobile number"></label>
       <p class="cart-err" id="order-err" role="alert"></p>
@@ -1714,6 +1746,20 @@ function cartHtml() {
       <p class="cart-foot">${tableUpiOn() ? 'Pay by UPI after you order, or at the counter.' : "You'll pay at the counter."} ${data.footerNote ? esc(data.footerNote) : ''}</p>
     </div>`;
 }
+
+/* Main QR (no table on it): ask where to bring the order. A hotel asks for the room, a restaurant for the table,
+   a hotel with a restaurant lets the guest pick. */
+function placeFieldHtml() {
+  const vt = venueType(data);
+  const kind = vt === 'hotel' ? 'room' : vt === 'hotel_restaurant' ? (state.orderPlaceKind || 'table') : 'table';
+  return `
+      ${vt === 'hotel_restaurant' ? `<fieldset class="pay-choice place-kind"><legend>Where are you?</legend>
+        <label><input type="radio" name="place-kind" value="table" ${kind === 'table' ? 'checked' : ''}><span>At a table</span></label>
+        <label><input type="radio" name="place-kind" value="room" ${kind === 'room' ? 'checked' : ''}><span>In my room</span></label>
+      </fieldset>` : ''}
+      <label class="cart-field">${kind === 'room' ? 'Room number' : 'Table number'}<input id="order-table" maxlength="7" autocomplete="off" inputmode="${kind === 'room' ? 'numeric' : 'text'}" value="${esc(state.orderTable || '')}" placeholder="${kind === 'room' ? 'e.g. 104' : 'e.g. 7'}"></label>`;
+}
+const placeKind = () => (venueType(data) === 'hotel' ? 'room' : venueType(data) === 'hotel_restaurant' ? (state.orderPlaceKind || 'table') : 'table');
 
 function openCart() { openSheet(cartHtml(), { kind: 'cart' }); fillPayQr(); }
 function refreshCartSheet() {
@@ -1900,8 +1946,9 @@ function sendWhatsApp() {
 async function placeOrder() {
   const btn = $('#place-order');
   const err = $('#order-err');
-  const table = tableNo || $('#order-table')?.value.trim();
-  if (!table) { err.textContent = 'Please enter your table or room number.'; $('#order-table')?.focus(); return; }
+  const typed = $('#order-table')?.value.trim().replace(/^(table|room)\s*/i, '');
+  const table = tableNo || (typed ? (placeKind() === 'room' ? roomId(typed) : typed.replace(/[^\w-]/g, '').slice(0, 12)) : '');
+  if (!table) { err.textContent = `Please enter your ${placeKind() === 'room' ? 'room' : 'table'} number.`; $('#order-table')?.focus(); return; }
   keepGuest();
   const name = (guest().name || '').trim();
   const phone = tenDigits(guest().phone);

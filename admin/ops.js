@@ -5,6 +5,7 @@
 
 import { uploadMedia, resolveMedia } from '../assets/js/store.js';
 import { CONFIG } from '../assets/js/config.js';
+import { placeLabel as venuePlace, orderKind, hasRooms, hasTables, venueType, roomId } from '../assets/js/venue.js';
 
 const QR_LIB = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
 const $ = (s, el = document) => el.querySelector(s);
@@ -45,6 +46,7 @@ const itemText = (i) => `${i.qty} × ${i.name}${i.extras?.length ? ` + ${extrasT
 const itemsText = (o) => o.items.map(itemText).join(', ');
 const isWa = (o) => o.source === 'whatsapp';
 const placeText = (o) => (isWa(o) ? 'WhatsApp delivery' : o.table_no ? placeLabel(o.table_no) : '');
+const sourceText = (o) => ({ whatsapp: 'WhatsApp', room: 'Room', table: 'Table' })[kindOf(o)];
 const PAY_METHOD = { upi: 'Paying by UPI: check WhatsApp for the screenshot', cod: 'Pay on delivery' };
 
 /* ==========================================================
@@ -117,7 +119,22 @@ function changed() {
 }
 
 // "7" reads "Table 7"; "room111" or "Room 104" keeps its own name.
-const placeLabel = (t) => (/^\d+$/.test(String(t).trim()) ? `Table ${t}` : String(t).replace(/^room\s*/i, 'Room '));
+const placeLabel = (t) => venuePlace(t, ctx.menu());
+const kindOf = (o) => orderKind(o, ctx.menu());
+const KIND_LABEL = { table: 'Restaurant', room: 'Rooms', whatsapp: 'WhatsApp' };
+// Which kinds of order this place can get, for the Restaurant / Rooms / WhatsApp filter.
+function orderKinds(m, list = []) {
+  const k = new Set(list.map(kindOf));
+  if (hasTables(m) && m.ordering?.enabled) k.add('table');
+  if (hasRooms(m) && m.ordering?.enabled) k.add('room');
+  if (m.whatsappOrdering?.enabled) k.add('whatsapp');
+  return ['table', 'room', 'whatsapp'].filter((x) => k.has(x));
+}
+let boardKind = '';
+const kindChips = (kinds, current, counts, attr) => (kinds.length < 2 ? '' : `
+    <div class="kind-chips" role="group" aria-label="Show orders from">
+      ${[['', 'All'], ...kinds.map((k) => [k, KIND_LABEL[k]])].map(([k, l]) => `<button class="seg${current === k ? ' on' : ''}" ${attr}="${k}" aria-pressed="${current === k}">${l}${counts ? ` <small>${counts[k || 'all'] || 0}</small>` : ''}</button>`).join('')}
+    </div>`);
 
 function onPayClaim(o) {
   ctx.toast(`Order #${o.number}${o.table_no ? ` (${placeLabel(o.table_no)})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI. Check your UPI app, then tap Mark paid.`);
@@ -139,7 +156,7 @@ function onNewOrder(o) {
 
 function onNewRequest(r) {
   ring();
-  const text = `Table ${r.table_no}: ${SVC_LABEL[r.kind] || r.kind}`;
+  const text = `${placeLabel(r.table_no)}: ${SVC_LABEL[r.kind] || r.kind}`;
   if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
     try { new Notification(text, { body: ctx.menu().name, tag: r.id, requireInteraction: true }); } catch { /* service-worker-only browsers */ }
   }
@@ -443,7 +460,15 @@ export function renderOrders(el) {
     el.innerHTML = '<p class="banner"><strong>Orders need the pilot backend.</strong> Connect Supabase (see supabase/README.md) to take orders from tables.</p>';
     return;
   }
-  const list = [...orders.values()].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const all = [...orders.values()].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  const kinds = orderKinds(m, all);
+  if (boardKind && !kinds.includes(boardKind)) boardKind = '';
+  const open = all.filter((o) => ['new', 'accepted', 'ready'].includes(o.status));
+  const counts = { all: open.length, ...Object.fromEntries(kinds.map((k) => [k, open.filter((o) => kindOf(o) === k).length])) };
+  const list = boardKind ? all.filter((o) => kindOf(o) === boardKind) : all;
+  const vt = venueType(m);
+  const orderingWord = vt === 'hotel' ? 'Room ordering' : vt === 'hotel_restaurant' ? 'Table & room ordering' : 'Table ordering';
+  const orderingWhere = vt === 'hotel' ? 'from their room' : vt === 'hotel_restaurant' ? 'from their table or room' : 'from their table';
   const col = (status) => list.filter((o) => o.status === status).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
   const done = list.filter((o) => ['served', 'cancelled'].includes(o.status) && new Date(o.created_at) >= startOfDayIST());
   const unpunched = list.filter((o) => o.status !== 'cancelled' && !o.punched).length;
@@ -451,9 +476,9 @@ export function renderOrders(el) {
   el.innerHTML = `
     <div class="orders-bar">
       <label class="switch-row"><input type="checkbox" id="ord-enabled" ${m.ordering?.enabled ? 'checked' : ''}>
-        <span><b>Table ordering ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? 'guests can order from their table' : 'guests can only view the menu'}</small></span></label>
+        <span><b>${orderingWord} ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? `guests can order ${orderingWhere}` : 'guests can only view the menu'}</small></span></label>
       <label class="switch-row"><input type="checkbox" id="svc-enabled" ${serviceEnabled(m) ? 'checked' : ''}>
-        <span><b>Table service ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>call waiter, bill, water</small></span></label>
+        <span><b>${vt === 'hotel' ? 'Room service calls' : 'Table service'} ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>${vt === 'hotel' ? 'call staff, housekeeping' : 'call waiter, bill, water'}</small></span></label>
       <label class="switch-row"><input type="checkbox" id="wa-enabled" ${m.whatsappOrdering?.enabled ? 'checked' : ''}>
         <span><b>WhatsApp ordering ${m.whatsappOrdering?.enabled ? 'on' : 'off'}</b> <small>delivery and takeaway orders by WhatsApp</small></span></label>
       <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
@@ -478,9 +503,10 @@ export function renderOrders(el) {
     ${m.ordering?.enabled || m.payments?.upi ? payPanel(m) : ''}
     ${m.whatsappOrdering?.enabled ? waPanel(m) : ''}
     ${unpunched ? `<p class="banner punch-note"><strong>${unpunched} order${unpunched === 1 ? '' : 's'} not yet entered in your POS.</strong> Tick "Entered in POS" after punching each one in Petpooja.</p>` : ''}
-    ${requests.size ? `<section class="svc-lane"><h3>Tables asking for you <small>${requests.size}</small></h3>
+    ${kindChips(kinds, boardKind, counts, 'data-bkind')}
+    ${requests.size ? `<section class="svc-lane"><h3>${vt === 'hotel' ? 'Rooms' : vt === 'hotel_restaurant' ? 'Tables and rooms' : 'Tables'} asking for you <small>${requests.size}</small></h3>
       ${[...requests.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map((r) => `
-        <div class="svc-req" data-req="${esc(r.id)}"><b>Table ${esc(r.table_no)}</b><span>${esc(SVC_LABEL[r.kind] || r.kind)}</span>
+        <div class="svc-req" data-req="${esc(r.id)}"><b>${esc(placeLabel(r.table_no))}</b><span>${esc(SVC_LABEL[r.kind] || r.kind)}</span>
           <span class="when">${esc(ago(r.created_at))}</span><button class="btn sm" data-req-done>Done</button></div>`).join('')}
     </section>` : ''}
     <div class="board">
@@ -494,6 +520,7 @@ export function renderOrders(el) {
     </details>`;
 
   $('#ord-enabled', el).onchange = (e) => ctx.setOrdering(e.target.checked);
+  el.querySelectorAll('[data-bkind]').forEach((b) => { b.onclick = () => { boardKind = b.dataset.bkind; renderOrders(el); }; });
   $('#wa-enabled', el).onchange = async (e) => {
     const on = e.target.checked;
     const w = m.whatsappOrdering || {};
@@ -692,10 +719,10 @@ function printKot(o) {
 
 const PAY_CSV = { paid: 'UPI, confirmed', upi_claimed: 'UPI, not confirmed', upi_pending: 'UPI, not paid' };
 function downloadCsv(list, filename) {
-  const rows = [['Date', 'Time', 'Order #', 'Source', 'Table', 'Name', 'Phone', 'Delivery address', 'Item', 'Extras', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
+  const rows = [['Date', 'Time', 'Order #', 'Source', 'Table / room', 'Name', 'Phone', 'Delivery address', 'Item', 'Extras', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
   for (const o of [...list].sort((a, b) => new Date(a.created_at) - new Date(b.created_at))) {
     for (const i of o.items) {
-      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, isWa(o) ? 'WhatsApp' : 'Table', o.table_no || '', o.guest_name || '', o.guest_phone || '', o.address || '',
+      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, sourceText(o), o.table_no ? placeLabel(o.table_no) : '', o.guest_name || '', o.guest_phone || '', o.address || '',
         i.name, extrasText(i), i.qty, i.price, i.qty * i.price,
         o.subtotal, o.status, PAY_CSV[o.pay] || (isWa(o) ? { upi: 'UPI (WhatsApp)', cod: 'On delivery' }[o.pay_method] || '' : ''), o.punched ? 'Yes' : 'No', o.note || '']);
     }
@@ -711,6 +738,7 @@ function downloadCsv(list, filename) {
    ========================================================== */
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['all', 'All time']];
 let range = 'today';
+let insKind = '';
 
 async function fetchRange(r) {
   let from;
@@ -750,13 +778,37 @@ export async function renderInsights(el) {
   $$('[data-range]', el).forEach((b) => { b.onclick = () => { range = b.dataset.range; renderInsights(el); }; });
   let res;
   try { res = await fetchRange(range); } catch (e) { $('#ins-body', el).innerHTML = `<p class="error">Couldn't load orders: ${esc(e.message)}</p>`; return; }
-  $('#ins-export', el).onclick = () => downloadCsv(res.list, `${ctx.slug}-orders-${range}.csv`);
-  $('#ins-body', el).innerHTML = insightsHtml(res) + orderListHtml(res.list);
+  const m = ctx.menu();
+  const kinds = orderKinds(m, res.list);
+  if (insKind && !kinds.includes(insKind)) insKind = '';
+  const counts = { all: res.list.length, ...Object.fromEntries(kinds.map((k) => [k, res.list.filter((o) => kindOf(o) === k).length])) };
+  const shown = { ...res, list: insKind ? res.list.filter((o) => kindOf(o) === insKind) : res.list };
+  const visits = await visitCounts(res.from, res.to);
+  $('#ins-export', el).onclick = () => downloadCsv(shown.list, `${ctx.slug}-orders-${range}${insKind ? `-${insKind}` : ''}.csv`);
+  $('#ins-body', el).innerHTML = kindChips(kinds, insKind, counts, 'data-ikind') + visitsHtml(visits, shown.list) + insightsHtml(shown) + orderListHtml(shown.list);
+  el.querySelectorAll('[data-ikind]').forEach((b) => { b.onclick = () => { insKind = b.dataset.ikind; renderInsights(el); }; });
   bindTooltips($('#ins-body', el));
   $('#ol-more', el)?.addEventListener('click', () => {
     $('#ol-list', el).innerHTML = [...res.list].reverse().map(orderRow).join('');
     $('#ol-more', el).remove();
   });
+}
+
+/* Menu opens in the period: from a QR code at the venue vs a shared link (needs scans-and-stats.sql). */
+async function visitCounts(from, to) {
+  const q = (kind) => ctx.sb.from('menu_visits').select('id', { count: 'exact', head: true }).eq('slug', ctx.slug).eq('kind', kind)
+    .gte('created_at', from.toISOString()).lt('created_at', to.toISOString());
+  const [a, b] = await Promise.all([q('qr'), q('link')]);
+  return a.error ? null : { qr: a.count || 0, link: b.count || 0 };
+}
+function visitsHtml(v, list) {
+  if (!v) return '';
+  const ok = list.filter((o) => o.status !== 'cancelled').length;
+  return `<div class="kpis visits">
+      <div class="kpi"><span class="kpi-l">QR scans</span><span class="kpi-v">${v.qr}</span><span class="kpi-s">menu opened from a QR code</span></div>
+      <div class="kpi"><span class="kpi-l">Shared link opens</span><span class="kpi-v">${v.link}</span><span class="kpi-s">WhatsApp, Instagram, Google…</span></div>
+      <div class="kpi"><span class="kpi-l">Orders per 100 scans</span><span class="kpi-v">${v.qr ? (ok / v.qr * 100).toFixed(1) : '—'}</span><span class="kpi-s">how often a scan becomes an order</span></div>
+    </div>`;
 }
 
 /* Every order in the chosen period, newest first, with the guest's details, so the owner can look any order up. */
@@ -909,12 +961,12 @@ function insightsHtml({ list, from, to }) {
 const hourLabel = (h) => `${((h + 11) % 12) + 1}${h < 12 ? 'a' : 'p'}`;
 
 /* Single-series bar charts (one hue, no legend; the title names the series). Hover/tap shows the value. */
-function barChart(rows, { money = false } = {}) {
+export function barChart(rows, { money = false } = {}) {
   const W = 640;
   const H = 180;
   const pad = { l: 44, r: 8, t: 10, b: 24 };
   const max = Math.max(1, ...rows.map((r) => r.value));
-  const step = niceStep(max);
+  const step = money ? niceStep(max) : Math.max(1, Math.round(niceStep(max))); // counts step in whole numbers
   const top = Math.ceil(max / step) * step;
   const iw = W - pad.l - pad.r;
   const ih = H - pad.t - pad.b;
@@ -942,7 +994,7 @@ function barChart(rows, { money = false } = {}) {
   </svg>`;
 }
 
-function hbarChart(rows) {
+export function hbarChart(rows) {
   if (!rows.length) return '<p class="hint">No sales yet.</p>';
   const max = Math.max(1, ...rows.map((r) => r.value));
   return `<div class="hbars">${rows.map((r) => `
@@ -957,7 +1009,7 @@ function niceStep(max) {
   return [1, 2, 2.5, 5, 10].map((m) => m * p).find((s) => s >= raw) || p * 10;
 }
 
-function bindTooltips(root) {
+export function bindTooltips(root) {
   let tip = $('.chart-tip');
   if (!tip) { tip = document.createElement('div'); tip.className = 'chart-tip'; tip.hidden = true; document.body.append(tip); }
   const show = (e) => {
@@ -999,6 +1051,17 @@ export function qrSvg(text, size = 200) {
 const wifiEsc = (s) => String(s).replace(/([\\;,:"])/g, '\\$1');
 const wifiString = (w) => `WIFI:T:${w.security === 'nopass' ? 'nopass' : w.security || 'WPA'};S:${wifiEsc(w.ssid)};${w.security === 'nopass' ? '' : `P:${wifiEsc(w.password || '')};`}${w.hidden ? 'H:true;' : ''};`;
 
+/* Room numbers: "101-110, 201-205, Suite" → each listed (a bare count isn't used for rooms). */
+function roomLabels(spec) {
+  const out = [];
+  for (const part of String(spec || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const r = part.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (r) for (let i = Number(r[1]); i <= Math.min(Number(r[2]), Number(r[1]) + 299); i++) out.push(String(i));
+    else out.push(part.replace(/^room\s*/i, '').slice(0, 7));
+  }
+  return [...new Set(out)];
+}
+
 export function tableLabels(spec) {
   // "12" → 1..12 ; "1-8, Patio 1, Patio 2" → as listed
   const out = [];
@@ -1014,6 +1077,9 @@ export function tableLabels(spec) {
 export async function renderTables(el) {
   const m = ctx.menu();
   m.tables ||= { spec: '10' };
+  m.rooms ||= { spec: '' };
+  const showTables = hasTables(m) || venueType(m) === 'delivery';
+  const showRooms = hasRooms(m);
   m.wifi ||= null;
   const w = m.wifi || { ssid: '', password: '', security: 'WPA', hidden: false };
   const base = new URL('../', location.href);
@@ -1021,12 +1087,18 @@ export async function renderTables(el) {
   const menuUrl = (t) => `${base.href}?r=${encodeURIComponent(ctx.slug)}&t=${encodeURIComponent(t)}`;
   el.innerHTML = `
     <div class="tq-grid">
-      <section class="panel">
+      ${showTables ? `<section class="panel">
         <h3>Tables</h3>
         <label class="field">Table numbers <small>a count ("12"), a range ("1-12"), or names separated by commas ("1-8, Patio 1, Patio 2")</small>
           <input class="input" id="tq-spec" value="${esc(m.tables.spec)}"></label>
         <p class="hint" id="tq-count"></p>
-      </section>
+      </section>` : ''}
+      ${showRooms ? `<section class="panel">
+        <h3>Rooms</h3>
+        <label class="field">Room numbers <small>a range ("101-120") or numbers separated by commas ("101-110, 201-210, Suite")</small>
+          <input class="input" id="tq-rooms" value="${esc(m.rooms.spec)}" placeholder="e.g. 101-110, 201-210"></label>
+        <p class="hint" id="tq-rcount"></p>
+      </section>` : ''}
       <section class="panel">
         <h3>Guest Wi-Fi <small>optional</small></h3>
         <p class="hint">Adds a second code to each table card that joins the Wi-Fi when scanned with the phone camera, and a Wi-Fi button on the menu.
@@ -1051,13 +1123,17 @@ export async function renderTables(el) {
   try { await loadQrLib(); } catch { $('#tq-cards', el).innerHTML = '<p class="error">Couldn\'t load the QR code generator. Check your connection.</p>'; return; }
 
   const draw = () => {
-    const labels = tableLabels(m.tables.spec);
+    const labels = showTables ? tableLabels(m.tables.spec) : [];
+    const rooms = showRooms ? roomLabels(m.rooms.spec) : [];
     const wifi = m.wifi?.ssid ? m.wifi : null;
-    $('#tq-count', el).textContent = `${labels.length} table card${labels.length === 1 ? '' : 's'}.`;
-    $('#tq-cards', el).innerHTML = labels.map((t) => tableCard(t, menuUrl(t), wifi)).join('') || '<p class="empty-note">Add table numbers above.</p>';
+    if (showTables) $('#tq-count', el).textContent = `${labels.length} table card${labels.length === 1 ? '' : 's'}.`;
+    if (showRooms) $('#tq-rcount', el).textContent = `${rooms.length} room card${rooms.length === 1 ? '' : 's'}.`;
+    const cards = [...labels.map((t) => tableCard(t, menuUrl(t), wifi, placeLabel(t))), ...rooms.map((r) => tableCard(roomId(r), menuUrl(roomId(r)), wifi, `Room ${r}`))];
+    $('#tq-cards', el).innerHTML = cards.join('') || `<p class="empty-note">Add ${showRooms && !showTables ? 'room' : 'table'} numbers above.</p>`;
   };
   const save = () => {
-    m.tables = { spec: $('#tq-spec', el).value.trim() || '1' };
+    if (showTables) m.tables = { spec: $('#tq-spec', el).value.trim() || '1' };
+    if (showRooms) m.rooms = { spec: $('#tq-rooms', el).value.trim() };
     const ssid = $('#wf-ssid', el).value.trim();
     m.wifi = ssid ? { ssid, password: $('#wf-pass', el).value, security: $('#wf-sec', el).value, hidden: $('#wf-hidden', el).checked } : null;
     ctx.setDirty(true);
@@ -1076,12 +1152,13 @@ export async function renderTables(el) {
   draw();
 }
 
-function tableCard(t, url, wifi) {
+function tableCard(t, url, wifi, label = `Table ${t}`) {
   const m = ctx.menu();
+  const [word, ...rest] = label.split(' ');
   return `
-    <article class="tcard" data-table="${esc(t)}">
+    <article class="tcard" data-table="${esc(t)}" data-label="${esc(label)}">
       <div class="tc-inner">
-        <div class="tc-head"><span class="tc-name">${esc(m.name)}</span><span class="tc-table">Table <b>${esc(t)}</b></span></div>
+        <div class="tc-head"><span class="tc-name">${esc(m.name)}</span><span class="tc-table">${rest.length ? `${esc(word)} <b>${esc(rest.join(' '))}</b>` : `<b>${esc(label)}</b>`}</span></div>
         <div class="tc-codes${wifi ? ' two' : ''}">
           ${wifi ? `<figure>${qrSvg(wifiString(wifi), 150)}<figcaption><b>1. Join Wi-Fi</b><span>${esc(wifi.ssid)}</span>${wifi.password && wifi.security !== 'nopass' ? `<span>Password: ${esc(wifi.password)}</span>` : ''}</figcaption></figure>` : ''}
           <figure>${qrSvg(url, wifi ? 150 : 190)}<figcaption><b>${wifi ? '2. ' : ''}Scan for the menu</b><span>Point your phone camera here</span></figcaption></figure>
@@ -1126,7 +1203,7 @@ async function downloadCardPng(card, t) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   g.strokeStyle = '#111'; g.lineWidth = 3; g.beginPath(); g.roundRect(12, 12, W - 24, H - 24, 28); g.stroke();
   g.fillStyle = '#111'; g.font = '600 30px Georgia, serif'; g.fillText(ctx.menu().name, 44, 80);
-  g.font = '500 22px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(`Table ${t}`, W - 44, 80); g.textAlign = 'left';
+  g.font = '500 22px system-ui, sans-serif'; g.textAlign = 'right'; g.fillText(card.dataset.label || `Table ${t}`, W - 44, 80); g.textAlign = 'left';
   const svgs = $$('figure svg', card);
   const caps = $$('figcaption', card).map((f) => [...f.children].map((x) => x.textContent));
   const size = svgs.length === 2 ? 230 : 380;

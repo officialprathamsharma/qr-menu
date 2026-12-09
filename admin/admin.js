@@ -566,6 +566,9 @@ async function publish() {
       // WhatsApp Ordering on/off is saved the moment its switch is flipped (Orders tab or Partners): keep the live value.
       const waOn = Boolean(previous?.whatsappOrdering?.enabled);
       if (waOn || menu.whatsappOrdering) menu.whatsappOrdering = { ...(menu.whatsappOrdering || {}), enabled: waOn };
+      // The type of place (restaurant, hotel…) is set by NomNom in Partners → Details: keep it.
+      const vt = previous?.venueType || partner?.venue;
+      if (vt) menu.venueType = vt;
       await saveSupabase(slug, menu);
     } else await saveLocal(slug, menu);
     setDirty(false);

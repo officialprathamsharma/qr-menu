@@ -746,3 +746,5 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 .upi-apps .btn { text-decoration: none; }
 .upi-apps .btn.ghost { border: 1px solid var(--line-strong); background: var(--surface); }
 .cl-txt { display: flex; flex-direction: column; min-width: 0; }
+.table-chip.quiet { opacity: .85; font-weight: 500; }
+.place-kind { margin-bottom: 4px; }

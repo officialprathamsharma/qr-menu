@@ -8,6 +8,8 @@
 import { openDialog, confirmDialog } from './dialog.js';
 import { loadQrLib, qrSvg } from './ops.js';
 import { CONFIG } from '../assets/js/config.js';
+import { VENUE_TYPES, venueLabel } from '../assets/js/venue.js';
+import { renderAnalytics } from './analytics.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) =>
@@ -21,6 +23,10 @@ let list = [];
 // Links and QR codes always point at the public menu site, wherever this dashboard is opened from.
 const menuBase = () => 'https://menu.heynomnom.in/';
 export const menuUrl = (slug) => `${menuBase()}?r=${encodeURIComponent(slug)}`;
+// The main QR is the plain menu link (already printed by many restaurants: it allows ordering and asks for a table).
+export const qrUrl = (slug) => menuUrl(slug);
+// For WhatsApp, Instagram bio and the like: guests opening it aren't asked for a table (they aren't at one).
+export const shareUrl = (slug) => `${menuUrl(slug)}&s=link`;
 const editUrl = (slug) => `?r=${encodeURIComponent(slug)}`;
 
 function ago(ts) {
@@ -49,7 +55,10 @@ export async function renderPartners(c) {
   ctx.root.innerHTML = `
     <header class="top">
       <span class="product">NomNom <span>Super admin</span></span>
-      <span class="rest">Partners</span>
+      <nav class="p-tabs" role="tablist">
+        <button class="tab" role="tab" data-ptab="partners" aria-selected="true">Partners</button>
+        <button class="tab" role="tab" data-ptab="analytics" aria-selected="false">Analytics</button>
+      </nav>
       <div class="top-actions">
         <button class="btn sm" id="p-add">+ Add restaurant</button>
         <button class="btn ghost sm" id="p-signout">Sign out</button>
@@ -58,6 +67,13 @@ export async function renderPartners(c) {
     <main class="view wide" id="p-view"><p class="empty-note">Loading partners…</p></main>`;
   $('#p-add').onclick = addRestaurant;
   $('#p-signout').onclick = ctx.signOut;
+  document.querySelector('.p-tabs').onclick = (e) => {
+    const t = e.target.closest('[data-ptab]');
+    if (!t) return;
+    document.querySelectorAll('[data-ptab]').forEach((x) => x.setAttribute('aria-selected', x === t));
+    if (t.dataset.ptab === 'analytics') { document.title = 'Analytics · NomNom'; renderAnalytics({ ...ctx, list }, $('#p-view')); }
+    else { document.title = 'Partners · NomNom'; load(); }
+  };
   await load();
 }
 
@@ -73,6 +89,14 @@ async function load() {
   const { data: wa } = await ctx.sb.from('menus').select('slug, wa:data->whatsappOrdering');
   const waBySlug = new Map((wa || []).map((r) => [r.slug, r.wa || {}]));
   list.forEach((p) => { p.wa = waBySlug.get(p.slug) || {}; });
+  // Venue type (Partners → Details) and the last 30 days' QR scans and orders (needs scans-and-stats.sql).
+  const [{ data: types }, { data: stats }] = await Promise.all([
+    ctx.sb.from('partners').select('slug, venue_type'),
+    ctx.sb.rpc('admin_stats', { p_from: new Date(Date.now() - 30 * 864e5).toISOString(), p_to: new Date(Date.now() + 60e3).toISOString() }),
+  ]);
+  const typeBySlug = new Map((types || []).map((r) => [r.slug, r.venue_type]));
+  const statBySlug = new Map((stats?.per || []).map((r) => [r.slug, r]));
+  list.forEach((p) => { p.venue = typeBySlug.get(p.slug) || 'restaurant'; p.stat = statBySlug.get(p.slug) || null; });
   try { await loadQrLib(); } catch { /* QR thumbnails stay empty; the dialog shows the error */ }
   const current = list.filter((p) => !p.archived_at);
   const live = current.filter((p) => p.published && !p.suspended).length;
@@ -85,16 +109,50 @@ async function load() {
       <div class="kpi"><span>Owners signed in</span><b>${active}</b></div>
       <div class="kpi"><span>Paused</span><b>${paused}</b></div>
     </div>
-    <div class="p-tools"><input class="input" id="p-search" type="search" placeholder="Search by name, link, owner or city" aria-label="Search partners"></div>
+    <div class="p-tools">
+      <input class="input" id="p-search" type="search" placeholder="Search by name, link, owner or city" aria-label="Search partners" value="${esc(filters.q)}">
+      <select class="input" data-f="type" aria-label="Venue type"><option value="">All types</option>${VENUE_TYPES.map(([k, l]) => `<option value="${k}" ${filters.type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <select class="input" data-f="status" aria-label="Status">${[['', 'Any status'], ['live', 'Live'], ['draft', 'Not published'], ['paused', 'Paused'], ['archived', 'Archived'], ['noowner', 'Owner never signed in']].map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" data-f="ordering" aria-label="Ordering">${[['', 'Any ordering'], ['table', 'Table ordering on'], ['wa', 'WhatsApp ordering on'], ['none', 'View only']].map(([k, l]) => `<option value="${k}" ${filters.ordering === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" data-f="activity" aria-label="Activity">${[['', 'Any activity'], ['scans', 'Scanned in last 30 days'], ['quiet', 'No scans in 30 days'], ['orders', 'Ordered in last 30 days']].map(([k, l]) => `<option value="${k}" ${filters.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" data-f="sort" aria-label="Sort">${[['name', 'Sort: name'], ['updated', 'Sort: recently updated'], ['scans', 'Sort: most scans (30 d)'], ['orders', 'Sort: most orders (30 d)'], ['new', 'Sort: newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    </div>
     <div class="p-list" id="p-list"></div>`;
-  $('#p-search').oninput = (e) => drawList(e.target.value);
-  drawList('');
+  $('#p-search').oninput = (e) => { filters.q = e.target.value; drawList(); };
+  view.querySelectorAll('[data-f]').forEach((x) => { x.onchange = () => { filters[x.dataset.f] = x.value; drawList(); }; });
+  drawList();
 }
 
-function drawList(q) {
+const filters = { q: '', type: '', status: '', ordering: '', activity: '', sort: 'name' };
+function matches(p) {
+  const needle = filters.q.trim().toLowerCase();
+  if (needle && ![p.name, p.slug, p.owner_email, p.owner_phone, p.city].some((v) => String(v || '').toLowerCase().includes(needle))) return false;
+  if (filters.type && p.venue !== filters.type) return false;
+  const st = filters.status;
+  if (st === 'live' && !(p.published && !p.suspended && !p.archived_at)) return false;
+  if (st === 'draft' && p.published) return false;
+  if (st === 'paused' && !(p.suspended && !p.archived_at)) return false;
+  if (st === 'archived' && !p.archived_at) return false;
+  if (st === 'noowner' && p.owner_last_sign_in) return false;
+  if (filters.ordering === 'table' && !p.ordering) return false;
+  if (filters.ordering === 'wa' && !p.wa.enabled) return false;
+  if (filters.ordering === 'none' && (p.ordering || p.wa.enabled)) return false;
+  if (filters.activity === 'scans' && !(p.stat?.scans > 0)) return false;
+  if (filters.activity === 'quiet' && p.stat?.scans > 0) return false;
+  if (filters.activity === 'orders' && !(p.stat?.orders > 0)) return false;
+  return true;
+}
+const SORTS = {
+  name: (a, b) => a.name.localeCompare(b.name),
+  updated: (a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0),
+  scans: (a, b) => (b.stat?.scans || 0) - (a.stat?.scans || 0),
+  orders: (a, b) => (b.stat?.orders || 0) - (a.stat?.orders || 0),
+  new: (a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0),
+};
+
+function drawList() {
   const el = $('#p-list');
-  const needle = q.trim().toLowerCase();
-  const rows = list.filter((p) => !needle || [p.name, p.slug, p.owner_email, p.owner_phone, p.city].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const rows = list.filter(matches).sort(SORTS[filters.sort] || SORTS.name);
   if (!rows.length) { el.innerHTML = `<p class="empty-note">${list.length ? 'No match.' : 'No restaurants yet. Use “Add restaurant”.'}</p>`; return; }
   // Paused, then archived restaurants live in their own sections below the active ones.
   const activeRows = rows.filter((p) => !p.suspended && !p.archived_at);
@@ -113,14 +171,16 @@ function card(p) {
     const [tone, label] = status(p);
     const url = menuUrl(p.slug);
     let qr = '';
-    try { qr = window.qrcode ? qrSvg(url, 92) : ''; } catch { /* ignore */ }
+    try { qr = window.qrcode ? qrSvg(qrUrl(p.slug), 92) : ''; } catch { /* ignore */ }
     return `
     <article class="p-card${p.suspended || p.archived_at ? ' is-paused' : ''}${p.archived_at ? ' is-archived' : ''}" data-slug="${esc(p.slug)}">
       <button class="p-qr" data-act="qr" aria-label="Main QR code for ${esc(p.name)}">${qr}</button>
       <div class="p-main">
-        <div class="p-head"><h3>${esc(p.name)}</h3><span class="pill ${tone}">${label}</span></div>
+        <div class="p-head"><h3>${esc(p.name)}</h3><span class="pill ${tone}">${label}</span><span class="pill">${esc(venueLabel(p.venue))}</span></div>
+        ${p.stat ? `<p class="p-stats"><b>${p.stat.scans}</b> QR scans · <b>${p.stat.links}</b> link opens · <b>${p.stat.orders}</b> orders${Number(p.stat.revenue) ? ` · ₹${Number(p.stat.revenue).toLocaleString('en-IN')}` : ''} <small>last 30 days${p.stat.last_order ? ` · last order ${ago(p.stat.last_order)}` : ''}</small></p>` : ''}
         <p class="p-link"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>
-          <button class="link-btn" data-act="copy">Copy</button></p>
+          <button class="link-btn" data-act="copy">Copy</button>
+          <button class="link-btn" data-act="copyshare" title="For WhatsApp, Instagram bio, Google: guests opening it aren't asked for a table">Copy share link</button></p>
         <p class="p-meta">${p.items} dishes · ${p.videos} videos · ${p.photos} photos · table ordering ${p.ordering ? 'on' : 'off'} · updated ${ago(p.updated_at)}</p>
         <p class="p-meta">${p.owner_email ? esc(p.owner_email) : '<i>no owner email</i>'}${p.owner_phone ? ` · ${esc(p.owner_phone)}` : ''}${p.city ? ` · ${esc(p.city)}` : ''}
           · owner last signed in ${ago(p.owner_last_sign_in)}${p.invited_at ? ` · invited ${ago(p.invited_at)}` : ''}</p>
@@ -148,6 +208,7 @@ async function onListClick(e) {
     const p = list.find((x) => x.slug === b.closest('[data-slug]').dataset.slug);
     const act = b.dataset.act;
     if (act === 'copy') { await navigator.clipboard.writeText(menuUrl(p.slug)).catch(() => {}); ctx.toast('Menu link copied.'); }
+    if (act === 'copyshare') { await navigator.clipboard.writeText(shareUrl(p.slug)).catch(() => {}); ctx.toast('Share link copied. Use it on WhatsApp, Instagram or Google: guests opening it see the menu without being asked for a table.'); }
     if (act === 'qr') showQr(p);
     if (act === 'edit') editMenu(p);
     if (act === 'invite') invite(p);
@@ -317,11 +378,11 @@ export async function editMenu(p) {
 /* ---------- Main QR code (whole restaurant, no table number) ---------- */
 async function showQr(p) {
   try { await loadQrLib(); } catch { ctx.toast("Couldn't load the QR code generator. Check your connection.", true); return; }
-  const url = menuUrl(p.slug);
+  const url = qrUrl(p.slug);
   const v = await openDialog({
     title: `${p.name} · main QR code`,
     body: `<div class="qr-big">${qrSvg(url, 260)}</div><p class="hint" style="text-align:center;word-break:break-all">${esc(url)}</p>
-      <p class="hint" style="text-align:center">For table cards with table numbers, open the menu and use <b>Tables &amp; QR</b>.</p>`,
+      <p class="hint" style="text-align:center">For a counter, entrance or table. Guests who scan it can order and type their table or room. For cards with the number printed in, open the menu and use <b>Tables &amp; QR</b>. To share on WhatsApp or Instagram, use <b>Copy share link</b> on the card: guests opening that aren't asked for a table.</p>`,
     buttons: [{ label: 'Close', value: 'close', kind: 'ghost' }, { label: 'Download SVG', value: 'svg', kind: 'ghost' }, { label: 'Download PNG', value: 'png' }],
   });
   if (v === 'svg') download(new Blob([qrSvg(url, 1024)], { type: 'image/svg+xml' }), `${p.slug}-menu-qr.svg`);
@@ -399,6 +460,9 @@ function detailsForm(p = {}, isNew = false) {
       <label class="field">Menu link name <small>${isNew ? 'lowercase letters, numbers and dashes' : 'can\'t be changed'}</small>
         <input class="input" name="slug" required pattern="[a-z0-9-]{2,60}" value="${esc(p.slug || '')}" ${isNew ? '' : 'readonly'} autocomplete="off"></label>
       <p class="hint" id="slug-url">${esc(menuUrl(p.slug || 'your-cafe'))}</p>
+      <fieldset class="field venue-pick"><legend>Type of place <small>decides how guests order</small></legend>
+        ${VENUE_TYPES.map(([k, l, h]) => `<label class="venue-opt"><input type="radio" name="venue" value="${k}" ${(p.venue || 'restaurant') === k ? 'checked' : ''}><span><b>${esc(l)}</b><small>${esc(h)}</small></span></label>`).join('')}
+      </fieldset>
       <label class="field">Owner's email <small>for their dashboard login</small><input class="input" type="email" name="email" value="${esc(p.owner_email || '')}" autocomplete="off"></label>
       <div class="grid-2">
         <label class="field">Owner's phone<input class="input" type="tel" name="phone" value="${esc(p.owner_phone || '')}" autocomplete="off"></label>
@@ -414,6 +478,7 @@ function readForm(d) {
   return {
     name: f.elements.name.value.trim(), slug: f.elements.slug.value.trim(), owner_email: f.elements.email.value.trim().toLowerCase() || null,
     owner_phone: f.elements.phone.value.trim() || null, city: f.elements.city.value.trim() || null, notes: f.elements.notes.value.trim() || null,
+    venue_type: f.querySelector('input[name=venue]:checked')?.value || 'restaurant',
   };
 }
 
@@ -463,13 +528,22 @@ async function details(p) {
   if (v !== 'yes') return;
   const { error } = await ctx.sb.from('partners').upsert({ ...values, slug: p.slug });
   if (error) { ctx.toast(`Couldn't save: ${error.message}`, true); return; }
+  // A published menu gets the new type straight away (unpublished ones pick it up when they're first published).
+  if (values.venue_type !== p.venue && p.published) {
+    const { data: row } = await ctx.sb.from('menus').select('data').eq('slug', p.slug).single();
+    if (row?.data && Object.keys(row.data).length) {
+      const { error: e2 } = await ctx.sb.from('menus').update({ data: { ...row.data, venueType: values.venue_type } }).eq('slug', p.slug);
+      if (e2) { ctx.toast(`Details saved, but the menu's type couldn't be updated: ${e2.message}`, true); load(); return; }
+    }
+  }
   ctx.toast('Details saved.');
   load();
 }
 
-/** Partner row for one slug (used by the menu editor in admin mode). */
+/** Partner row for one slug (used by the menu editor in admin mode), with its venue type. */
 export async function partnerFor(sb, slug) {
-  const { data } = await sb.rpc('admin_partners');
-  return (data || []).find((p) => p.slug === slug) || null;
+  const [{ data }, { data: t }] = await Promise.all([sb.rpc('admin_partners'), sb.from('partners').select('venue_type').eq('slug', slug).maybeSingle()]);
+  const p = (data || []).find((x) => x.slug === slug) || null;
+  return p && { ...p, venue: t?.venue_type || null };
 }
 export function setPartnerCtx(c) { ctx = c; }
