@@ -74,7 +74,9 @@ export async function compressVideo(file, { shortSide = 480, maxSeconds = MAX_VI
   const { Muxer, ArrayBufferTarget } = await import(MUXER);
 
   const url = URL.createObjectURL(file);
-  const video = Object.assign(document.createElement('video'), { src: url, muted: true, playsInline: true, preload: 'auto' });
+  const video = Object.assign(document.createElement('video'), { src: url, muted: true, defaultMuted: true, playsInline: true, preload: 'auto' });
+  video.setAttribute('muted', ''); // Safari only lets a muted, inline video play without a tap
+  video.setAttribute('playsinline', '');
   try {
     await new Promise((resolve, reject) => {
       video.onloadedmetadata = resolve;
@@ -112,13 +114,31 @@ export async function compressVideo(file, { shortSide = 480, maxSeconds = MAX_VI
       onProgress?.(Math.min(1, mediaTime / seconds));
     };
 
-    if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    // Step through the clip by seeking: slower, but needs no playback, so it works where the browser won't play.
+    const bySeeking = async () => {
+      for (let t = 0; t < seconds; t += 1 / fps) {
+        video.currentTime = t;
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r, j) => {
+          video.onseeked = r;
+          setTimeout(() => j(new Error('This video can\'t be read by the browser. Try exporting it as MP4 (H.264).')), 10000);
+        });
+        if (failure) throw failure;
+        encodeAt(t);
+      }
+    };
+    let seek = !('requestVideoFrameCallback' in HTMLVideoElement.prototype);
+    if (!seek) {
       // Play the clip once and grab frames as they're shown (takes about as long as the clip).
       // Browsers stop delivering frames to background tabs, so pause while the tab is hidden.
+      // iPhones can refuse to play it (Low Power Mode, or the tap that chose the file was too long ago): Safari then
+      // rejects play() with NotAllowedError, and we fall back to seeking.
+      let playing = true;
       const onVis = () => (document.hidden ? video.pause() : video.play().catch(() => {}));
       await new Promise((resolve, reject) => {
         let next = 0;
         const onFrame = (_now, meta) => {
+          if (!playing) return;
           if (failure) return reject(failure);
           const t = meta.mediaTime;
           if (t >= seconds) { video.pause(); return resolve(); }
@@ -128,18 +148,15 @@ export async function compressVideo(file, { shortSide = 480, maxSeconds = MAX_VI
         video.requestVideoFrameCallback(onFrame);
         video.onended = resolve;
         document.addEventListener('visibilitychange', onVis);
-        if (!document.hidden) video.play().catch(reject);
+        const refused = (err) => {
+          if (n === 0 && (err?.name === 'NotAllowedError' || err?.name === 'NotSupportedError')) { playing = false; seek = true; resolve(); }
+          else reject(err);
+        };
+        if (!document.hidden) video.play().catch(refused);
       }).finally(() => document.removeEventListener('visibilitychange', onVis));
-    } else {
-      // Older browsers: step through the clip by seeking.
-      for (let t = 0; t < seconds; t += 1 / fps) {
-        video.currentTime = t;
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((r) => { video.onseeked = r; });
-        if (failure) throw failure;
-        encodeAt(t);
-      }
+      video.onended = null;
     }
+    if (seek) { video.pause(); await bySeeking(); }
     await encoder.flush();
     encoder.close();
     if (failure) throw failure;

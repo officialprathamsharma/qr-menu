@@ -53,6 +53,25 @@ let editing = null; // { draft, isNew }
 const MAX_VIDEO_MB = 300; // the original file the owner picks; it's compressed before upload
 const MAX_UNCOMPRESSED_MB = 8; // if this browser can't compress, only small files are accepted as-is
 
+/* Shrink a video for phones before it's uploaded (480p, no sound). If this browser can't, or compressing fails,
+   a small file goes up as it is; a big one gets a message saying what to try. Returns { blob, out }. */
+async function videoForUpload(file, p) {
+  const mb = file.size / 1048576;
+  if (canCompressVideo()) {
+    try {
+      p.textContent = 'Compressing for phones… 0%';
+      const out = await compressVideo(file, { onProgress: (f) => { p.textContent = `Compressing for phones… ${Math.round(f * 100)}% · keep this screen open`; } });
+      return { blob: out.blob, out };
+    } catch (err) {
+      console.warn('Video compression failed:', err);
+      if (mb <= MAX_UNCOMPRESSED_MB) return { blob: file };
+      throw new Error(`couldn't prepare this video on this device (${err.message || err}). On an iPhone, turn off Low Power Mode and try again, or upload it from a computer.`);
+    }
+  }
+  if (mb > MAX_UNCOMPRESSED_MB) throw new Error(`this browser can't compress video. Open the dashboard in Chrome, Edge or Safari, or upload a clip under ${MAX_UNCOMPRESSED_MB} MB.`);
+  return { blob: file };
+}
+
 /* ---------- Icons ---------- */
 const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 const I = {
@@ -544,7 +563,7 @@ async function publish() {
     let previous = null;
     if (MODE === 'live') {
       previous = (await (await getSupabase()).from('menus').select('data').eq('slug', slug).maybeSingle()).data?.data || null;
-      // WhatsApp Ordering is switched on/off from Partners only: keep whatever it is now.
+      // WhatsApp Ordering on/off is saved the moment its switch is flipped (Orders tab or Partners): keep the live value.
       const waOn = Boolean(previous?.whatsappOrdering?.enabled);
       if (waOn || menu.whatsappOrdering) menu.whatsappOrdering = { ...(menu.whatsappOrdering || {}), enabled: waOn };
       await saveSupabase(slug, menu);
@@ -965,6 +984,15 @@ function openEditor(dish) {
           <div id="sizes-rows"></div>
           <button type="button" class="btn ghost sm" id="size-add">+ Add a size</button>
         </div>
+        <div class="sizes-ed" id="extras-ed">
+          <div class="sizes-ed-h"><b>Extras</b> <small>Sauces, toppings or add-ons guests can tick when they order this. Manage the list under Categories.</small></div>
+          <div class="row-wrap" id="extras-ticks"></div>
+          <div class="extra-new">
+            <input class="input" id="extra-new-name" placeholder="New extra, e.g. Chipotle sauce" maxlength="40" aria-label="New extra name">
+            <input class="input" id="extra-new-price" type="number" min="0" step="1" placeholder="Price (0 = free)" aria-label="New extra price">
+            <button type="button" class="btn ghost sm" id="extra-new-add">+ Add</button>
+          </div>
+        </div>
         <label class="field">Category *
           <select name="category" required>${cats.map((c) => `<option value="${esc(c.match)}" ${c.match === d.category ? 'selected' : ''}>${esc(c.label)}${c.group ? ` (${esc(menu.groups.find((g) => g.id === c.group)?.label || c.group)})` : ''}</option>`).join('')}</select>
         </label>
@@ -1088,19 +1116,8 @@ function openEditor(dish) {
       return toast(`That video is ${Math.round(secs)} seconds. Item videos can be up to ${MAX_VIDEO_SECONDS} seconds: please trim it on your phone (Edit → trim) and upload again.`, true);
     }
     try {
-      let upload = file;
-      if (canCompressVideo()) {
-        // Shrink it for phones before it leaves this computer: 480p, no sound.
-        p.textContent = 'Compressing for phones… 0%';
-        const out = await compressVideo(file, { onProgress: (f) => { p.textContent = `Compressing for phones… ${Math.round(f * 100)}% · keep this tab open`; } });
-        upload = out.blob;
-        p.textContent = `Compressed ${mb.toFixed(1)} MB → ${(upload.size / 1048576).toFixed(1)} MB (${out.width}×${out.height}, ${out.seconds} s). Uploading…`;
-      } else if (mb > MAX_UNCOMPRESSED_MB) {
-        p.textContent = '';
-        return toast(`This browser can't compress video. Open the dashboard in Chrome, Edge or Safari, or upload a clip under ${MAX_UNCOMPRESSED_MB} MB.`, true);
-      } else {
-        p.textContent = `Uploading ${mb.toFixed(1)} MB…`;
-      }
+      const { blob: upload, out } = await videoForUpload(file, p);
+      p.textContent = out ? `Compressed ${mb.toFixed(1)} MB → ${(upload.size / 1048576).toFixed(1)} MB (${out.width}×${out.height}, ${out.seconds} s). Uploading…` : `Uploading ${mb.toFixed(1)} MB…`;
       d.video = await uploadMedia(slug, upload, 'videos', MODE === 'live' ? 'supabase' : 'local');
       p.textContent = upload === file ? 'Video ready.' : `Video ready · ${(upload.size / 1048576).toFixed(1)} MB (was ${mb.toFixed(1)} MB).`;
       refreshVideo();
@@ -1174,6 +1191,34 @@ function openEditor(dish) {
     drawSizes();
   });
 
+  // ---- Extras ----
+  const pickedExtras = new Set(d.extras || []);
+  const drawExtras = () => {
+    const list = menu.extras || [];
+    $('#extras-ticks', drawer).innerHTML = list.length
+      ? list.map((x) => `<label class="check"><input type="checkbox" data-extra-id="${esc(x.id)}" ${pickedExtras.has(x.id) ? 'checked' : ''}>${esc(x.name)} <small>${Number(x.price) > 0 ? `+${esc(fmt(x.price))}` : 'Free'}${x.available === false ? ' · unavailable' : ''}</small></label>`).join('')
+      : '<p class="hint">No extras yet. Add one here.</p>';
+  };
+  drawExtras();
+  $('#extras-ticks', drawer).addEventListener('change', (e) => {
+    const id = e.target.dataset.extraId;
+    if (!id) return;
+    if (e.target.checked) pickedExtras.add(id); else pickedExtras.delete(id);
+  });
+  const addNewExtra = () => {
+    const nameIn = $('#extra-new-name', drawer);
+    const name = nameIn.value.trim();
+    if (!name) return nameIn.focus();
+    const x = addExtra(name, $('#extra-new-price', drawer).value);
+    if (!x) return;
+    pickedExtras.add(x.id);
+    nameIn.value = ''; $('#extra-new-price', drawer).value = '';
+    setDirty();
+    drawExtras();
+  };
+  $('#extra-new-add', drawer).onclick = addNewExtra;
+  $('#extra-new-name', drawer).onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addNewExtra(); } };
+
   // ---- Footer ----
   $('[data-done]', drawer).onclick = () => {
     const form = $('#ed', drawer);
@@ -1204,6 +1249,8 @@ function openEditor(dish) {
     });
     if (cleanSizes.length) d.sizes = cleanSizes.map((s) => ({ label: s.label, price: Number(s.price), ...(s.available === false ? { available: false } : {}) }));
     else delete d.sizes;
+    const ex = (menu.extras || []).map((x) => x.id).filter((id) => pickedExtras.has(id));
+    if (ex.length) d.extras = ex; else delete d.extras;
     if (editing.isNew) {
       let id = slugify(name);
       let n = 2;
@@ -1236,6 +1283,19 @@ function openEditor(dish) {
     close();
     openEditorFromDraft(copy);
   });
+}
+
+/* Add an extra to the menu's shared list; returns it, or null (with a message) if the name is taken. */
+function addExtra(name, price) {
+  menu.extras ||= [];
+  if (menu.extras.some((x) => x.name.toLowerCase() === name.toLowerCase())) { toast(`There's already a “${name}” extra.`, true); return null; }
+  const base = slugify(name) || 'extra';
+  let id = base;
+  let n = 2;
+  while (menu.extras.some((x) => x.id === id)) id = `${base}-${n++}`;
+  const x = { id, name, price: Math.max(0, Number(price) || 0) };
+  menu.extras.push(x);
+  return x;
 }
 
 function openEditorFromDraft(draft) {
@@ -1347,7 +1407,67 @@ function renderCategories() {
         <select class="input" name="tone" style="flex:0 0 170px">${BADGE_TONES.map(([t, l]) => `<option value="${t}">${l}</option>`).join('')}</select>
         <button class="btn" type="submit">${I.plus}Add badge</button>
       </form>
+    </div>
+    <div class="panel" id="extras-panel">
+      <h3>Extras</h3>
+      <p>Sauces, dips, toppings and add-ons guests can pick with an item, e.g. Chipotle sauce, Extra cheese, Ketchup. Set the price to 0 for a free one. Choose which items offer them in the item editor.</p>
+      ${(menu.extras || []).length ? '' : '<p class="hint">No extras yet. Add one below.</p>'}
+      ${(menu.extras || []).map((x) => {
+        const n = menu.dishes.filter((d) => (d.extras || []).includes(x.id)).length;
+        return `
+        <div class="cat-row extra-row" data-extra="${esc(x.id)}">
+          <label class="field">Name<input value="${esc(x.name)}" data-xk="name" maxlength="40"></label>
+          <label class="field">Price (${esc(menu.currency || 'INR')})<input type="number" min="0" step="1" value="${esc(x.price ?? 0)}" data-xk="price"></label>
+          <label class="check"><input type="checkbox" data-xk="available" ${x.available === false ? '' : 'checked'}>Available</label>
+          <span class="count">${n} item${n === 1 ? '' : 's'}</span>
+          <span class="reorder"><button class="icon-btn" data-xdel aria-label="Delete extra ${esc(x.name)}">${I.close}</button></span>
+        </div>`;
+      }).join('')}
+      <form id="add-extra" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+        <input class="input" name="name" placeholder="New extra, e.g. Chipotle sauce" required maxlength="40" style="flex:1;min-width:180px">
+        <input class="input" name="price" type="number" min="0" step="1" placeholder="Price (0 = free)" style="flex:0 0 150px">
+        <button class="btn" type="submit">${I.plus}Add extra</button>
+      </form>
     </div>`;
+
+  const xp = $('#extras-panel');
+  xp.addEventListener('input', (e) => {
+    const row = e.target.closest('[data-extra]');
+    const k = e.target.dataset.xk;
+    if (!row || !k) return;
+    const x = menu.extras.find((y) => y.id === row.dataset.extra);
+    if (k === 'name') x.name = e.target.value.trim() || x.name;
+    if (k === 'price') x.price = Math.max(0, Number(e.target.value) || 0);
+    if (k === 'available') { if (e.target.checked) delete x.available; else x.available = false; }
+    setDirty();
+  });
+  xp.addEventListener('click', async (e) => {
+    const row = e.target.closest('[data-extra]');
+    if (!row || !e.target.closest('[data-xdel]')) return;
+    const id = row.dataset.extra;
+    const x = menu.extras.find((y) => y.id === id);
+    const n = menu.dishes.filter((d) => (d.extras || []).includes(id)).length;
+    const ok = await confirmDialog({
+      title: `Delete the “${x.name}” extra?`,
+      body: `${n ? `It's removed from ${n} item${n === 1 ? '' : 's'}. ` : ''}Takes effect when you Save & publish.`,
+      confirm: 'Delete extra', danger: true,
+    });
+    if (!ok) return;
+    menu.extras = menu.extras.filter((y) => y.id !== id);
+    for (const d of menu.dishes) if (d.extras) { d.extras = d.extras.filter((y) => y !== id); if (!d.extras.length) delete d.extras; }
+    setDirty();
+    renderCategories();
+  });
+  $('#add-extra').onsubmit = (e) => {
+    e.preventDefault();
+    const name = e.target.elements.name.value.trim();
+    if (!name) return;
+    const x = addExtra(name, e.target.elements.price.value);
+    if (!x) return;
+    setDirty();
+    renderCategories();
+    toast(`Added “${name}”. Tick it on items in the item editor.`);
+  };
 
   const bp = $('#badges-panel');
   bp.addEventListener('input', (e) => {
@@ -1699,12 +1819,9 @@ function renderBranding() {
     const secs = await videoDuration(file);
     if (secs > MAX_VIDEO_SECONDS + 0.5) return toast(`That video is ${Math.round(secs)} seconds. Spotlight videos can be up to ${MAX_VIDEO_SECONDS} seconds: please trim it and upload again.`, true);
     try {
-      let upload = file;
-      if (canCompressVideo()) {
-        p.textContent = 'Compressing for phones… 0%';
-        const out = await compressVideo(file, { onProgress: (f) => { p.textContent = `Compressing for phones… ${Math.round(f * 100)}% · keep this tab open`; } });
-        upload = out.blob;
-      }
+      const mb = file.size / 1048576;
+      if (mb > MAX_VIDEO_MB) return toast(`That video is ${mb.toFixed(0)} MB. Please trim it to a short clip (under ${MAX_VIDEO_MB} MB).`, true);
+      const { blob: upload } = await videoForUpload(file, p);
       p.textContent = 'Uploading…';
       const url = await uploadMedia(slug, upload, 'videos', MODE === 'live' ? 'supabase' : 'local');
       setHero({ video: url, mode: 'venue' });

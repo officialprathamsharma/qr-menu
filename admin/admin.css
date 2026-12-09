@@ -293,6 +293,26 @@ main.view { max-width: 980px; margin: 0 auto; padding: var(--space-5) var(--spac
 .done-today summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .done-today .order-card { margin-top: 8px; opacity: 0.75; }
 @media (max-width: 820px) { .board { grid-template-columns: 1fr; } }
+.order-card .tbl.wa, .ol-row .tbl.wa { background: #1f9d55; color: #fff; }
+.order-card li { display: flex; align-items: baseline; }
+.order-card .ex, .xs-ex { display: block; font-size: var(--fs-xs); color: var(--muted); }
+.order-card .addr { font-size: var(--fs-sm); }
+.order-card .wa-hint { font-size: var(--fs-xs); color: var(--muted); }
+
+/* Insights: every order in the period */
+.ins-orders { margin-top: 18px; }
+.ins-orders h3 small { color: var(--faint); font-weight: 500; }
+.ol-row { border-top: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; gap: 3px; }
+.ol-row.st-cancelled { opacity: 0.6; }
+.ol-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ol-top .spacer { flex: 1; }
+.ol-when { color: var(--muted); font-size: var(--fs-sm); }
+.ol-row .tbl { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--surface-3); font-weight: 600; font-size: 12px; }
+.ol-st { font-size: var(--fs-xs); color: var(--muted); }
+.ol-guest, .ol-items { font-size: var(--fs-sm); }
+.ol-guest a { color: inherit; }
+.ol-meta { display: flex; gap: 10px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
+#ol-more { margin-top: 10px; }
 
 /* ---------- Insights ---------- */
 .ins-bar .seg { padding: 8px var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font-size: var(--fs-sm); transition: background var(--dur-1), color var(--dur-1); }
@@ -593,3 +613,10 @@ main.view.wide { max-width: 1120px; }
 .tag.pay-claimed { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, transparent); font-weight: 600; }
 .order-card.pay-upi_claimed { box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 55%, transparent); }
 .btn.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
+
+/* Extras in the item editor */
+#extras-ticks .check small { color: var(--muted); margin-left: 4px; }
+.extra-new { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.extra-new #extra-new-name { flex: 1; min-width: 160px; }
+.extra-new #extra-new-price { flex: 0 0 140px; }
+.extra-row .check { align-self: end; padding-bottom: 8px; }

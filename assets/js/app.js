@@ -1326,6 +1326,8 @@ function bindSheet() {
     if (upiApp) return onUpiApp(upiApp);
     if (e.target.closest('[data-upi-paid]')) return claimUpiPaid();
     if (e.target.closest('[data-upi-again]')) { state.upiAgain = true; return rerenderStatus(); }
+    const xpick = e.target.closest('input[data-xpick]');
+    if (xpick) return onExtraPick(xpick);
     const payPick = e.target.closest('input[name=g-pay]');
     if (payPick) { guest().pay = payPick.value; const box = $('#sheet .pay-box'); if (box) box.open = payPick.value === 'upi'; return; }
     if (e.target.closest('[data-reorder]')) { closeSheet(); return; }
@@ -1372,7 +1374,9 @@ function bindSheet() {
 function openDish(id, replace = false) {
   const d = byId(id);
   if (!d) return;
+  sheetExtras = new Set();
   openSheet(dishHtml(d), { replace, kind: 'dish' });
+  $('#sheet').dataset.dish = d.id;
   // The dish page frame takes the shape of the dish's own photo or clip, so nothing is cut off and
   // there are no side bars (very tall media stops at the height limit and is shown whole inside it).
   const frame = $('#sheet .sheet-media');
@@ -1465,6 +1469,7 @@ function dishHtml(d) {
       ${cat ? `<p class="eyebrow">${esc(label(cat))}</p>` : ''}
       <div class="title-row"><h2 id="sheet-title">${esc(d.name)}</h2><span class="price">${esc(priceText(d))}</span></div>
       <div class="facts">${facts.join('')}</div>
+      ${extrasHtml(d)}
       ${sizesHtml(d)}
       <p class="lead">${esc(d.description)}</p>
       ${d.story ? `<h4>The story</h4><p class="story">${esc(d.story)}</p>` : ''}
@@ -1472,7 +1477,7 @@ function dishHtml(d) {
       ${pairings ? `<h4>Goes well with</h4><ul class="pairings">${pairings}</ul>` : ''}
       ${d.allergens?.length ? `<p class="allergens">Contains: ${esc(d.allergens.join(', '))}. Please tell our team about any allergies.</p>` : ''}
     </div>
-    ${canOrder() && !soldOut(d) && !hasSizes(d) ? `<div class="sheet-add">${addControl(d, true)}</div>` : ''}`;
+    ${canOrder() && !soldOut(d) && !hasSizes(d) ? `<div class="sheet-add">${addControl(d, true, undefined, hasExtras(d) ? [...sheetExtras] : undefined)}</div>` : ''}`;
 }
 
 /* ==========================================================
@@ -1482,22 +1487,38 @@ function dishHtml(d) {
      which re-prices every item from the published menu on the server.
    - After ordering, the guest can follow the status (Received → Preparing → Ready).
    ========================================================== */
-const cart = new Map(); // key -> qty; key is the dish id, or "id::size" for a dish with sizes
+const cart = new Map(); // key -> qty; key is the dish id, "id::size" for a dish with sizes, plus "~+e1,e2" for extras
 const SIZE_SEP = '::';
+const EX_SEP = '~+';
 const hasSizes = (d) => Array.isArray(d?.sizes) && d.sizes.length > 0;
-const keyFor = (d, size) => (size ? `${d.id}${SIZE_SEP}${size}` : d.id);
-/** Cart line for a key: { d, key, size, price, out } or null if it's no longer on the menu. */
+// Extras (sauces, toppings, add-ons): one list on the menu, each dish names the ones guests may add.
+const extraById = (id) => (data?.extras || []).find((x) => x.id === id);
+const dishExtras = (d) => (Array.isArray(d?.extras) ? d.extras.map(extraById).filter(Boolean) : []);
+const hasExtras = (d) => dishExtras(d).some((x) => x.available !== false);
+const sortExtras = (ids) => [...new Set(ids)].sort((a, b) => (data.extras || []).findIndex((x) => x.id === a) - (data.extras || []).findIndex((x) => x.id === b));
+const keyFor = (d, size, ex) => `${size ? `${d.id}${SIZE_SEP}${size}` : d.id}${ex?.length ? `${EX_SEP}${sortExtras(ex).join(',')}` : ''}`;
+/** Cart line for a key: { d, key, size, ex, extras, price, out } or null if it's no longer on the menu. */
 function lineOf(key) {
-  const i = key.indexOf(SIZE_SEP);
-  const d = byId(i < 0 ? key : key.slice(0, i));
-  const size = i < 0 ? '' : key.slice(i + SIZE_SEP.length);
+  const xi = key.indexOf(EX_SEP);
+  const base = xi < 0 ? key : key.slice(0, xi);
+  const ex = xi < 0 ? [] : key.slice(xi + EX_SEP.length).split(',').filter(Boolean);
+  const i = base.indexOf(SIZE_SEP);
+  const d = byId(i < 0 ? base : base.slice(0, i));
+  const size = i < 0 ? '' : base.slice(i + SIZE_SEP.length);
   if (!d) return null;
+  const extras = ex.map((id) => (d.extras || []).includes(id) && extraById(id));
+  if (extras.some((x) => !x)) return null; // an extra this dish no longer offers
+  const exPrice = extras.reduce((a, x) => a + (Number(x.price) || 0), 0);
+  const exOut = extras.some((x) => x.available === false);
   if (hasSizes(d)) {
     const sz = d.sizes.find((x) => x.label === size);
-    return sz ? { d, key, size, price: Number(sz.price) || 0, out: sz.available === false } : null;
+    return sz ? { d, key, size, ex, extras, price: (Number(sz.price) || 0) + exPrice, out: sz.available === false || exOut } : null;
   }
-  return size ? null : { d, key, size: '', price: Number(d.price) || 0, out: false };
+  return size ? null : { d, key, size: '', ex, extras, price: (Number(d.price) || 0) + exPrice, out: exOut };
 }
+const extrasLabel = (extras) => (extras?.length ? `+ ${extras.map((x) => x.name).join(', ')}` : '');
+// Extras ticked on the dish page that's open now (reset each time a dish opens).
+let sheetExtras = new Set();
 const dishQty = (d) => [...cart].reduce((n, [k, q]) => n + (lineOf(k)?.d === d ? q : 0), 0);
 // A dish saved without a price (e.g. a new dish waiting on the restaurant) reads "Ask for price" and can't be added to an order.
 const unpriced = (d) => !hasSizes(d) && (d.price === null || d.price === undefined || d.price === '');
@@ -1509,7 +1530,7 @@ function priceText(d) {
 // "7" reads "Table 7"; a QR labelled "Room 104" or "room111" keeps its own name.
 const placeLabel = (t) => (/^\d+$/.test(String(t).trim()) ? `Table ${t}` : String(t).replace(/^room\s*/i, 'Room '));
 const canTableOrder = () => Boolean(data?.ordering?.enabled) && menuSource === 'supabase' && supabaseEnabled();
-// WhatsApp Ordering (e.g. cloud kitchens), switched on by NomNom: the cart is sent to the restaurant on WhatsApp.
+// WhatsApp Ordering (e.g. cloud kitchens), switched on by the owner or NomNom: the cart is sent to the restaurant on WhatsApp.
 const waCfg = () => data?.whatsappOrdering || {};
 const waPhone = () => String(waCfg().phone || '').replace(/\D/g, '').replace(/^0+/, '').replace(/^(?=\d{10}$)/, '91');
 const canWaOrder = () => Boolean(waCfg().enabled) && waPhone().length >= 11;
@@ -1532,18 +1553,20 @@ function loadCart() {
 }
 function saveCart() { pref.set(cartKey, JSON.stringify(Object.fromEntries(cart))); }
 
-function addControl(d, big = false, size) {
+function addControl(d, big = false, size, ex) {
   if (!canOrder() || soldOut(d) || unpriced(d)) return '';
-  // A dish with sizes: cards get a "choose a size" button that opens the dish; each size row gets its own control.
-  if (hasSizes(d) && size === undefined) {
+  // A dish with sizes or extras: cards get an "Add" button that opens the dish to choose; on the dish page each
+  // size row (and the big button) gets its own control for the extras ticked there.
+  if ((hasSizes(d) && size === undefined) || (!hasSizes(d) && hasExtras(d) && ex === undefined)) {
     if (big) return '';
     const n = dishQty(d);
-    return `<span class="add pick${n ? ' has' : ''}" data-pick="${esc(d.id)}"><button type="button" class="add-first" aria-label="Choose a size of ${esc(d.name)}">${n ? `${n} added` : 'Add'}</button></span>`;
+    return `<span class="add pick${n ? ' has' : ''}" data-pick="${esc(d.id)}"><button type="button" class="add-first" aria-label="Choose ${hasSizes(d) ? 'a size' : 'extras'} for ${esc(d.name)}">${n ? `${n} added` : 'Add'}</button></span>`;
   }
-  const key = keyFor(d, size);
-  const label = size ? `${d.name}, ${size}` : d.name;
+  const key = keyFor(d, size, ex);
+  const line = lineOf(key);
+  const label = [d.name, size, extrasLabel(line?.extras)].filter(Boolean).join(', ');
   const q = cart.get(key) || 0;
-  const price = size ? lineOf(key)?.price : d.price;
+  const price = line?.price ?? d.price;
   const inner = q
     ? `<button type="button" data-act="dec" aria-label="Remove one ${esc(label)}">−</button><span aria-live="polite">${q}</span><button type="button" data-act="inc" aria-label="Add one more ${esc(label)}">+</button>`
     : `<button type="button" data-act="inc" class="add-first" aria-label="Add ${esc(label)} to your order">${big ? `Add to order · ${esc(fmtPrice(price))}` : 'Add'}</button>`;
@@ -1553,12 +1576,12 @@ function addControl(d, big = false, size) {
 function refreshAddControls(d) {
   for (const ctl of $$('[data-add]')) {
     const l = lineOf(ctl.dataset.add);
-    if (l?.d === d) ctl.outerHTML = addControl(d, ctl.classList.contains('big'), l.size || undefined);
+    if (l?.d === d) ctl.outerHTML = addControl(d, ctl.classList.contains('big'), l.size || undefined, l.ex);
   }
   for (const ctl of $$(`[data-pick="${CSS.escape(d.id)}"]`)) ctl.outerHTML = addControl(d);
 }
 function refreshAllAddControls() {
-  for (const ctl of $$('[data-add]')) { const l = lineOf(ctl.dataset.add); if (l) ctl.outerHTML = addControl(l.d, ctl.classList.contains('big'), l.size || undefined); }
+  for (const ctl of $$('[data-add]')) { const l = lineOf(ctl.dataset.add); if (l) ctl.outerHTML = addControl(l.d, ctl.classList.contains('big'), l.size || undefined, l.ex); }
   for (const ctl of $$('[data-pick]')) { const d = byId(ctl.dataset.pick); if (d) ctl.outerHTML = addControl(d); }
 }
 function sizesHtml(d) {
@@ -1570,9 +1593,35 @@ function sizesHtml(d) {
         ${d.sizes.map((x) => `
         <div class="size-row${x.available === false ? ' out' : ''}">
           <span class="sz-l">${esc(x.label)}</span><span class="sz-p">${esc(fmtPrice(x.price))}</span>
-          ${x.available === false ? '<span class="sz-out">Sold out</span>' : order ? addControl(d, false, x.label) : ''}
+          ${x.available === false ? '<span class="sz-out">Sold out</span>' : order ? addControl(d, false, x.label, [...sheetExtras]) : ''}
         </div>`).join('')}
       </div>`;
+}
+
+/* Extras on the dish page: tick boxes, priced "+₹30" or "Free". Ticking changes what the Add buttons add. */
+function extrasHtml(d) {
+  const list = dishExtras(d);
+  if (!list.length) return '';
+  const order = canOrder() && !soldOut(d) && !unpriced(d);
+  return `
+      <div class="extras" role="group" aria-label="Extras">
+        <p class="sizes-h">${order ? 'Add extras <small>(optional)</small>' : 'Extras available'}</p>
+        ${list.map((x) => `
+        <label class="extra-row${x.available === false ? ' out' : ''}">
+          ${order ? `<input type="checkbox" data-xpick="${esc(x.id)}" ${sheetExtras.has(x.id) ? 'checked' : ''} ${x.available === false ? 'disabled' : ''}>` : ''}
+          <span class="sz-l">${esc(x.name)}</span>
+          <span class="sz-p">${x.available === false ? 'Not available' : Number(x.price) > 0 ? `+${esc(fmtPrice(x.price))}` : 'Free'}</span>
+        </label>`).join('')}
+      </div>`;
+}
+function onExtraPick(input) {
+  const d = byId($('#sheet').dataset.dish);
+  if (!d) return;
+  if (input.checked) sheetExtras.add(input.dataset.xpick); else sheetExtras.delete(input.dataset.xpick);
+  const sizes = $('#sheet .sizes');
+  if (sizes) sizes.outerHTML = sizesHtml(d);
+  const add = $('#sheet .sheet-add');
+  if (add) add.innerHTML = addControl(d, true, undefined, hasExtras(d) ? [...sheetExtras] : undefined);
 }
 
 function onAddClick(e, el) {
@@ -1650,8 +1699,8 @@ function cartHtml() {
   return `
     <div class="sheet-body cart">
       <h2 id="sheet-title">Your order</h2>
-      <ul class="cart-lines">${lines.map(({ d, q, size, price }) => `
-        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}</span>${addControl(d, false, size || undefined)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
+      <ul class="cart-lines">${lines.map(({ d, q, size, ex, extras, price }) => `
+        <li><span class="cl-name">${vegMark(d)}<span class="cl-txt">${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}${extras?.length ? `<small class="cl-size">${esc(extrasLabel(extras))}</small>` : ''}</span></span>${addControl(d, false, size || undefined, ex)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(cartTotal()))}</strong></div>
       <label class="cart-field">Notes for the kitchen <small>(optional)</small>
@@ -1752,8 +1801,8 @@ function waCartHtml(lines) {
   return `
     <div class="sheet-body cart wa">
       <h2 id="sheet-title">Your order</h2>
-      <ul class="cart-lines">${lines.map(({ d, q, size, price }) => `
-        <li><span class="cl-name">${vegMark(d)}${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}</span>${addControl(d, false, size || undefined)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
+      <ul class="cart-lines">${lines.map(({ d, q, size, ex, extras, price }) => `
+        <li><span class="cl-name">${vegMark(d)}<span class="cl-txt">${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}${extras?.length ? `<small class="cl-size">${esc(extrasLabel(extras))}</small>` : ''}</span></span>${addControl(d, false, size || undefined, ex)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(total))}</strong></div>
       ${w.note ? `<p class="cart-note">${esc(w.note)}</p>` : ''}
@@ -1782,6 +1831,19 @@ function tenDigits(v) {
   return digits.length === 10 ? digits : '';
 }
 
+const orderItems = () => cartLines().map(({ d, size, ex, q }) => ({ id: d.id, qty: q, ...(size ? { size } : {}), ...(ex?.length ? { extras: ex } : {}) }));
+
+/* Save a WhatsApp order so the restaurant sees it in its dashboard (needs extras-and-whatsapp-orders.sql).
+   Never holds up WhatsApp: it runs in the background and a failure is only logged. */
+async function logWhatsAppOrder(payload) {
+  if (menuSource !== 'supabase' || !supabaseEnabled()) return;
+  try {
+    const sb = await getSupabase();
+    const { error } = await sb.rpc('place_whatsapp_order', payload);
+    if (error) console.warn('WhatsApp order not saved:', error.message);
+  } catch (e) { console.warn('WhatsApp order not saved:', e); }
+}
+
 function sendWhatsApp() {
   keepGuest();
   const g = guest();
@@ -1803,7 +1865,7 @@ function sendWhatsApp() {
   const text = [
     `Hi ${data.name}! I'd like to order:`,
     '',
-    ...lines.map(({ d, q, size, price }) => `${q} × ${d.name}${size ? ` (${size})` : ''}: ${rupees(price * q)}`),
+    ...lines.map(({ d, q, size, extras, price }) => `${q} × ${d.name}${size ? ` (${size})` : ''}${extras?.length ? ` ${extrasLabel(extras)}` : ''}: ${rupees(price * q)}`),
     '',
     `*Total: ${rupees(total)}*`,
     '',
@@ -1815,6 +1877,7 @@ function sendWhatsApp() {
     `Order ref: ${ref}`,
   ].join('\n');
   const url = `https://wa.me/${waPhone()}?text=${encodeURIComponent(text)}`;
+  logWhatsAppOrder({ p_slug: slug, p_items: orderItems(), p_name: name, p_phone: digits, p_address: address, p_note: note || null, p_pay: pay, p_ref: ref });
   if (!window.open(url, '_blank')) location.href = url;
   cart.clear();
   saveCart();
@@ -1852,7 +1915,7 @@ async function placeOrder() {
     const { data: res, error } = await sb.rpc('place_order', {
       p_slug: slug,
       p_table: table,
-      p_items: cartLines().map(({ d, size, q }) => ({ id: d.id, qty: q, ...(size ? { size } : {}) })),
+      p_items: orderItems(),
       p_note: $('#order-note')?.value || null,
       p_name: name,
       p_phone: phone,

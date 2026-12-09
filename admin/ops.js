@@ -40,7 +40,12 @@ const ago = (d) => {
   const m = Math.round((Date.now() - new Date(d)) / 60000);
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`;
 };
-const itemsText = (o) => o.items.map((i) => `${i.qty} × ${i.name}`).join(', ');
+const extrasText = (i) => (i.extras?.length ? i.extras.map((e) => e.name).join(', ') : '');
+const itemText = (i) => `${i.qty} × ${i.name}${i.extras?.length ? ` + ${extrasText(i)}` : ''}`;
+const itemsText = (o) => o.items.map(itemText).join(', ');
+const isWa = (o) => o.source === 'whatsapp';
+const placeText = (o) => (isWa(o) ? 'WhatsApp delivery' : o.table_no ? placeLabel(o.table_no) : '');
+const PAY_METHOD = { upi: 'Paying by UPI: check WhatsApp for the screenshot', cod: 'Pay on delivery' };
 
 /* ==========================================================
    Live orders (runs app-wide in live mode so alerts fire on any tab)
@@ -293,7 +298,7 @@ function wireNoticePanel(el, m) {
   };
 }
 
-/* ---------- WhatsApp Ordering settings (NomNom turns it on in Partners; the owner fills these in) ---------- */
+/* ---------- WhatsApp Ordering settings (the owner, or NomNom in Partners, switches it on; the owner fills these in) ---------- */
 const UPI_RE = /^[\w.\-]{2,}@[a-zA-Z][\w.\-]*$/;
 
 /* ---------- UPI payments for table orders (needs supabase/upi-payments.sql) ----------
@@ -379,10 +384,11 @@ function waPanel(m) {
   const w = m.whatsappOrdering;
   return `
     <section class="panel wa-panel">
-      <h3>WhatsApp Ordering <span class="pill live">On</span> <small>turned on by NomNom · for delivery and takeaway</small></h3>
+      <h3>WhatsApp Ordering <span class="pill live">On</span> <small>for delivery and takeaway</small></h3>
       ${m.ordering?.enabled ? '<p class="banner">Table ordering is on, so guests order to this dashboard and nothing goes to WhatsApp. WhatsApp Ordering only works while table ordering is off.</p>' : ''}
       <p class="hint">Guests add dishes to their cart, enter their name, phone and delivery address, and the order opens in WhatsApp
-        addressed to the number below. At checkout they can pay with your UPI QR. Saved with <b>Save &amp; publish</b>.</p>
+        addressed to the number below. At checkout they can pay with your UPI QR. Every order also shows up on this board and
+        in Insights. These details are saved with <b>Save &amp; publish</b>.</p>
       <div class="row2">
         <label class="field">WhatsApp number for orders <small>with country code, e.g. 91 98765 43210</small>
           <input class="input" id="wa-phone" type="tel" inputmode="tel" value="${esc(w.phone || '')}" autocomplete="off" placeholder="91 98765 43210"></label>
@@ -448,6 +454,8 @@ export function renderOrders(el) {
         <span><b>Table ordering ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? 'guests can order from their table' : 'guests can only view the menu'}</small></span></label>
       <label class="switch-row"><input type="checkbox" id="svc-enabled" ${serviceEnabled(m) ? 'checked' : ''}>
         <span><b>Table service ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>call waiter, bill, water</small></span></label>
+      <label class="switch-row"><input type="checkbox" id="wa-enabled" ${m.whatsappOrdering?.enabled ? 'checked' : ''}>
+        <span><b>WhatsApp ordering ${m.whatsappOrdering?.enabled ? 'on' : 'off'}</b> <small>delivery and takeaway orders by WhatsApp</small></span></label>
       <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
     </div>
     <div class="device-bar" role="group" aria-label="This device"><span class="db-label">This device</span>
@@ -486,6 +494,21 @@ export function renderOrders(el) {
     </details>`;
 
   $('#ord-enabled', el).onchange = (e) => ctx.setOrdering(e.target.checked);
+  $('#wa-enabled', el).onchange = async (e) => {
+    const on = e.target.checked;
+    const w = m.whatsappOrdering || {};
+    try {
+      if (await ctx.publishPart('whatsappOrdering', { ...w, enabled: on }, 'WhatsApp ordering')) {
+        const digits = String(w.phone || '').replace(/\D/g, '');
+        ctx.toast(!on ? 'WhatsApp ordering is off.'
+          : digits.length < 10 ? 'WhatsApp ordering is on. Add your WhatsApp number below, then Save & publish, so guests can order.'
+          : m.ordering?.enabled ? 'WhatsApp ordering is on. While table ordering is on, guests still order to this dashboard.'
+          : `WhatsApp ordering is on: orders go to ${w.phone}.`);
+      }
+    } catch (err) { ctx.toast(`Couldn't update it: ${err.message || err}`, true); }
+    renderOrders(el);
+    if (on) el.querySelector('#wa-phone')?.focus();
+  };
   $('#svc-enabled', el).onchange = async (e) => {
     const on = e.target.checked;
     try {
@@ -622,18 +645,20 @@ const guestLine = (o) => (o.guest_name || o.guest_phone
   : '');
 
 function orderCard(o) {
-  const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', 'Mark ready', '']], ready: [['served', 'Served', '']] }[o.status] || [];
+  const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', isWa(o) ? 'Ready to send' : 'Mark ready', '']], ready: [['served', isWa(o) ? 'Delivered' : 'Served', '']] }[o.status] || [];
   return `
     <article class="order-card st-${o.status}${o.pay ? ` pay-${o.pay}` : ''}" data-order="${esc(o.id)}">
-      <header><b>#${esc(o.number)}</b>${o.table_no ? `<span class="tbl">${esc(placeLabel(o.table_no))}</span>` : ''}
+      <header><b>#${esc(o.number)}</b>${placeText(o) ? `<span class="tbl${isWa(o) ? ' wa' : ''}">${esc(placeText(o))}</span>` : ''}
         <span class="when" title="${esc(timeStr(o.created_at))}">${esc(ago(o.created_at))}</span></header>
       ${guestLine(o)}
-      <ul>${o.items.map((i) => `<li><span class="q">${i.qty}×</span>${esc(i.name)}</li>`).join('')}</ul>
+      ${o.address ? `<p class="addr"><b>Deliver to:</b> ${esc(o.address)}</p>` : ''}
+      <ul>${o.items.map((i) => `<li><span class="q">${i.qty}×</span><span>${esc(i.name)}${i.extras?.length ? `<small class="ex">+ ${esc(extrasText(i))}</small>` : ''}</span></li>`).join('')}</ul>
       ${o.note ? `<p class="note">“${esc(o.note)}”</p>` : ''}
+      ${isWa(o) ? `<p class="wa-hint">${esc(PAY_METHOD[o.pay_method] || 'Sent by WhatsApp')}. Confirm the order in your WhatsApp chat.</p>` : ''}
       ${o.status !== 'cancelled' && o.pay ? `<div class="pay-row">${payTag(o)}${o.pay === 'paid' ? '<button class="icon-txt" data-pay="upi_claimed">Undo</button>' : `<button class="btn sm ok" data-pay="paid">Mark paid</button>`}</div>` : ''}
       <footer>
         <span class="total">${esc(ctx.fmt(o.subtotal))}</span>
-        ${o.status === 'cancelled' ? '<span class="tag">Cancelled</span>' : o.status === 'served' ? '<span class="tag">Served</span>' : ''}
+        ${o.status === 'cancelled' ? '<span class="tag">Cancelled</span>' : o.status === 'served' ? `<span class="tag">${isWa(o) ? 'Delivered' : 'Served'}</span>` : ''}
         <span class="spacer"></span>
         <button class="icon-txt" data-print>Print</button>
         ${['new', 'accepted'].includes(o.status) ? '<button class="icon-txt danger" data-status="cancelled">Cancel</button>' : ''}
@@ -648,10 +673,11 @@ function printKot(o) {
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>KOT #${esc(o.number)}</title>
     <style>body{font:14px/1.4 monospace;margin:0;padding:10px;width:72mm}h1{font-size:18px;margin:0}
     .r{display:flex;justify-content:space-between}hr{border:0;border-top:1px dashed #000}@page{margin:0}</style></head><body>
-    <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${o.table_no ? `${esc(placeLabel(o.table_no))}` : ''}</b></div>
+    <h1>${esc(ctx.menu().name)}</h1><div class="r"><b>KOT #${esc(o.number)}</b><b>${esc(placeText(o))}</b></div>
     <div>${esc(new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST }))}</div>
-    ${o.guest_name || o.guest_phone ? `<div>${esc(o.guest_name || '')}${o.guest_phone ? ` · ${esc(phoneText(o.guest_phone))}` : ''}</div>` : ''}<hr>
-    ${o.items.map((i) => `<div class="r"><span>${i.qty} × ${esc(i.name)}</span><span>${esc(ctx.fmt(i.price * i.qty))}</span></div>`).join('')}
+    ${o.guest_name || o.guest_phone ? `<div>${esc(o.guest_name || '')}${o.guest_phone ? ` · ${esc(phoneText(o.guest_phone))}` : ''}</div>` : ''}
+    ${o.address ? `<div>Deliver to: ${esc(o.address)}</div>` : ''}<hr>
+    ${o.items.map((i) => `<div class="r"><span>${i.qty} × ${esc(i.name)}</span><span>${esc(ctx.fmt(i.price * i.qty))}</span></div>${i.extras?.length ? `<div>&nbsp;&nbsp;+ ${esc(extrasText(i))}</div>` : ''}`).join('')}
     ${o.note ? `<hr><div>Note: ${esc(o.note)}</div>` : ''}<hr><div class="r"><b>Total</b><b>${esc(ctx.fmt(o.subtotal))}</b></div></body></html>`;
   const f = document.createElement('iframe');
   f.setAttribute('aria-hidden', 'true');
@@ -666,11 +692,12 @@ function printKot(o) {
 
 const PAY_CSV = { paid: 'UPI, confirmed', upi_claimed: 'UPI, not confirmed', upi_pending: 'UPI, not paid' };
 function downloadCsv(list, filename) {
-  const rows = [['Date', 'Time', 'Order #', 'Table', 'Name', 'Phone', 'Item', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
+  const rows = [['Date', 'Time', 'Order #', 'Source', 'Table', 'Name', 'Phone', 'Delivery address', 'Item', 'Extras', 'Qty', 'Price', 'Line total', 'Order total', 'Status', 'Payment', 'Entered in POS', 'Note']];
   for (const o of [...list].sort((a, b) => new Date(a.created_at) - new Date(b.created_at))) {
     for (const i of o.items) {
-      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, o.table_no || '', o.guest_name || '', o.guest_phone || '', i.name, i.qty, i.price, i.qty * i.price,
-        o.subtotal, o.status, PAY_CSV[o.pay] || '', o.punched ? 'Yes' : 'No', o.note || '']);
+      rows.push([dayKey(o.created_at), timeStr(o.created_at), o.number, isWa(o) ? 'WhatsApp' : 'Table', o.table_no || '', o.guest_name || '', o.guest_phone || '', o.address || '',
+        i.name, extrasText(i), i.qty, i.price, i.qty * i.price,
+        o.subtotal, o.status, PAY_CSV[o.pay] || (isWa(o) ? { upi: 'UPI (WhatsApp)', cod: 'On delivery' }[o.pay_method] || '' : ''), o.punched ? 'Yes' : 'No', o.note || '']);
     }
   }
   const csv = rows.map((r) => r.map((v) => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v)).join(',')).join('\n');
@@ -682,7 +709,7 @@ function downloadCsv(list, filename) {
 /* ==========================================================
    Insights: history + analytics
    ========================================================== */
-const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days']];
+const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['all', 'All time']];
 let range = 'today';
 
 async function fetchRange(r) {
@@ -690,7 +717,13 @@ async function fetchRange(r) {
   let to = null;
   if (r === 'today') from = startOfDayIST();
   else if (r === 'yesterday') { from = startOfDayIST(1); to = startOfDayIST(); }
-  else from = startOfDayIST(Number(r) - 1);
+  else if (r === 'all') {
+    // From the day of the restaurant's first order (every order is kept, table, room and WhatsApp alike).
+    const { data: first, error } = await ctx.sb.from('orders').select('created_at').eq('slug', ctx.slug).order('created_at', { ascending: true }).limit(1);
+    if (error) throw error;
+    const days = first?.length ? Math.floor((startOfDayIST() - new Date(first[0].created_at)) / 864e5) + 1 : 0;
+    from = startOfDayIST(Math.max(0, days));
+  } else from = startOfDayIST(Number(r) - 1);
   const all = [];
   for (let page = 0; page < 20; page++) {
     let q = ctx.sb.from('orders').select('*').eq('slug', ctx.slug).gte('created_at', from.toISOString());
@@ -705,7 +738,7 @@ async function fetchRange(r) {
 
 export async function renderInsights(el) {
   if (ctx.mode !== 'live') {
-    el.innerHTML = '<p class="banner"><strong>Insights need the pilot backend.</strong> They are built from the orders guests place from their tables.</p>';
+    el.innerHTML = '<p class="banner"><strong>Insights need the pilot backend.</strong> They are built from the orders guests place.</p>';
     return;
   }
   el.innerHTML = `
@@ -718,8 +751,42 @@ export async function renderInsights(el) {
   let res;
   try { res = await fetchRange(range); } catch (e) { $('#ins-body', el).innerHTML = `<p class="error">Couldn't load orders: ${esc(e.message)}</p>`; return; }
   $('#ins-export', el).onclick = () => downloadCsv(res.list, `${ctx.slug}-orders-${range}.csv`);
-  $('#ins-body', el).innerHTML = insightsHtml(res);
+  $('#ins-body', el).innerHTML = insightsHtml(res) + orderListHtml(res.list);
   bindTooltips($('#ins-body', el));
+  $('#ol-more', el)?.addEventListener('click', () => {
+    $('#ol-list', el).innerHTML = [...res.list].reverse().map(orderRow).join('');
+    $('#ol-more', el).remove();
+  });
+}
+
+/* Every order in the chosen period, newest first, with the guest's details, so the owner can look any order up. */
+const ST_LABEL = { new: 'New', accepted: 'Preparing', ready: 'Ready', served: 'Served', cancelled: 'Cancelled' };
+const OL_FIRST = 60;
+function orderRow(o) {
+  const when = new Date(o.created_at).toLocaleString('en-IN', { timeZone: IST, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  const pay = o.pay === 'paid' ? 'Paid by UPI' : o.pay === 'upi_claimed' ? 'Says paid by UPI' : isWa(o) ? { upi: 'UPI (WhatsApp)', cod: 'Pay on delivery' }[o.pay_method] || '' : '';
+  return `
+    <article class="ol-row st-${esc(o.status)}">
+      <div class="ol-top"><b>#${esc(o.number)}</b><span class="ol-when">${esc(when)}</span>
+        ${placeText(o) ? `<span class="tbl${isWa(o) ? ' wa' : ''}">${esc(placeText(o))}</span>` : ''}
+        <span class="spacer"></span><span class="ol-st">${esc(o.status === 'served' && isWa(o) ? 'Delivered' : ST_LABEL[o.status] || o.status)}</span>
+        <b class="ol-total">${esc(ctx.fmt(o.subtotal))}</b></div>
+      ${o.guest_name || o.guest_phone ? `<p class="ol-guest">${esc(o.guest_name || 'Guest')}${o.guest_phone ? ` · <a href="tel:+91${esc(o.guest_phone)}">${esc(phoneText(o.guest_phone))}</a>` : ''}</p>` : ''}
+      ${o.address ? `<p class="ol-guest"><b>Deliver to:</b> ${esc(o.address)}</p>` : ''}
+      <p class="ol-items">${esc(itemsText(o))}</p>
+      ${o.note || pay ? `<p class="ol-meta">${pay ? `<span>${esc(pay)}</span>` : ''}${o.note ? `<span>“${esc(o.note)}”</span>` : ''}</p>` : ''}
+    </article>`;
+}
+function orderListHtml(list) {
+  if (!list.length) return '';
+  const newest = [...list].reverse();
+  return `
+    <section class="panel ins-orders">
+      <h3>All orders <small>${list.length}</small></h3>
+      <p class="hint">Every order in this period (table, room and WhatsApp) with the guest's name, phone and items. Orders are kept for good: pick All time to see them all, or Export (CSV) for a spreadsheet.</p>
+      <div id="ol-list">${newest.slice(0, OL_FIRST).map(orderRow).join('')}</div>
+      ${list.length > OL_FIRST ? `<button class="btn ghost sm" id="ol-more">Show all ${list.length} orders</button>` : ''}
+    </section>`;
 }
 
 function insightsHtml({ list, from, to }) {
@@ -729,7 +796,7 @@ function insightsHtml({ list, from, to }) {
   const revenue = ok.reduce((a, o) => a + Number(o.subtotal), 0);
   const lines = ok.flatMap((o) => o.items);
   const units = lines.reduce((a, i) => a + i.qty, 0);
-  if (!list.length) return '<div class="empty-ins"><p>No orders in this period yet.</p><p class="hint">Turn on table ordering in the Orders tab and Save &amp; publish. Orders guests place will show up here.</p></div>';
+  if (!list.length) return '<div class="empty-ins"><p>No orders in this period yet.</p><p class="hint">Turn on table ordering or WhatsApp ordering in the Orders tab. Every order guests place shows up here.</p></div>';
 
   // Video impact
   const vidLines = lines.filter((i) => i.video);
