@@ -112,6 +112,25 @@ switching table ordering. Owners still only see their own restaurant.
 - **Templates → Invite user / Reset password**: NomNom-branded; buttons link to
   `https://menu.heynomnom.in/admin/?token_hash={{ .TokenHash }}&type=invite` (or `type=recovery`).
 
+## Brands with several outlets (outlets.sql + invite-manager)
+
+1. **SQL Editor** → run `outlets.sql` (after every other file here; it is safe to run again). It adds brands, outlet
+   labels, approval and branch managers, and replaces the owner-only access rules with `can_edit(slug)`
+   (super admin, the outlet's owner, the brand's owner, or a manager of that outlet).
+2. **Edge Functions** → New function `invite-manager`, paste `functions/invite-manager/index.ts`, Deploy.
+   Also redeploy `invite-owner` (it now keeps managers' invite links when the owner is re-invited).
+
+How it works:
+- An owner opens **Outlets** in their dashboard → **Add an outlet** (a copy of this outlet's menu, or empty, then import).
+  The first time, their restaurant becomes a brand; its link name is the brand link, `menu.heynomnom.in/?b=<slug>`,
+  for Instagram. Old QR codes keep opening the first outlet.
+- New outlets are **pending**: guests can't open them and they aren't on the brand link. Approve them in
+  **Partners** (filter "Waiting for approval" → **Approve outlet**). Bill each outlet, or set the brand's bulk deal
+  under **Brand & deal**.
+- Owners invite **managers** per outlet. A manager sees only that outlet: orders, staff calls, sold out, prices, dishes
+  and photos; no Outlets tab.
+- Copied outlets share photo and video files; publishing one outlet never deletes files another still uses.
+
 ## Demo account
 
 The `demo` store (`?r=demo`, "Little Bean Café", 21 items) belongs to the project owner's login and is for showing

@@ -85,7 +85,8 @@ Deno.serve(async (req) => {
     userId = inv.data.user.id;
   }
 
-  await admin.from('welcome_links').delete().eq('slug', slug);
+  // Only the owner's earlier links: managers' invites (kind 'manager', supabase/outlets.sql) stay valid.
+  await admin.from('welcome_links').delete().eq('slug', slug).neq('kind', 'manager');
   const { error: wlErr } = await admin.from('welcome_links').insert({
     token_hash: await sha256(token), slug, email, user_id: userId, expires_at: expiresAt.toISOString(),
   });

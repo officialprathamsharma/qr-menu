@@ -150,7 +150,10 @@ export async function withResolvedMedia(data) {
 export async function cleanupMedia(slug, published, previous) {
   const sb = await getSupabase();
   const bucket = sb.storage.from(CONFIG.mediaBucket);
-  const now = JSON.stringify(published || {});
+  // Outlets copied from this one share its files: keep anything the brand's other outlets still use.
+  const { data: siblings, error: refErr } = await sb.rpc('brand_media_refs', { p_slug: slug });
+  if (refErr && !/brand_media_refs|function/i.test(refErr.message)) throw refErr; // older databases without outlets.sql: no siblings
+  const now = JSON.stringify(published || {}) + (siblings || '');
   const before = JSON.stringify(previous || {});
   const dayAgo = Date.now() - 864e5;
   const doomed = [];

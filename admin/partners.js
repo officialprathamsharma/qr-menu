@@ -40,6 +40,7 @@ function ago(ts) {
 }
 
 function status(p) {
+  if (p.approval === 'pending') return ['draft', 'New outlet · waiting for your approval'];
   if (p.archived_at) return ['paused', `Archived ${ago(p.archived_at)} · menu & QR off`];
   if (p.suspended) return ['paused', 'Paused · menu & QR off'];
   if (!p.published) return ['draft', 'Menu not published'];
@@ -102,17 +103,19 @@ async function load() {
   const live = current.filter((p) => p.published && !p.suspended).length;
   const paused = current.filter((p) => p.suspended).length;
   const active = current.filter((p) => p.owner_last_sign_in).length;
+  const pending = current.filter((p) => p.approval === 'pending').length;
   view.innerHTML = `
     <div class="p-kpis">
       <div class="kpi"><span>Active restaurants</span><b>${current.length - paused}</b></div>
       <div class="kpi"><span>Menus live</span><b>${live}</b></div>
       <div class="kpi"><span>Owners signed in</span><b>${active}</b></div>
       <div class="kpi"><span>Paused</span><b>${paused}</b></div>
+      ${pending ? `<div class="kpi"><span>Outlets to approve</span><b>${pending}</b></div>` : ''}
     </div>
     <div class="p-tools">
       <input class="input" id="p-search" type="search" placeholder="Search by name, link, owner or city" aria-label="Search partners" value="${esc(filters.q)}">
       <select class="input" data-f="type" aria-label="Venue type"><option value="">All types</option>${VENUE_TYPES.map(([k, l]) => `<option value="${k}" ${filters.type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <select class="input" data-f="status" aria-label="Status">${[['', 'Any status'], ['live', 'Live'], ['draft', 'Not published'], ['paused', 'Paused'], ['archived', 'Archived'], ['noowner', 'Owner never signed in']].map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" data-f="status" aria-label="Status">${[['', 'Any status'], ['pending', 'Waiting for approval'], ['live', 'Live'], ['draft', 'Not published'], ['paused', 'Paused'], ['archived', 'Archived'], ['noowner', 'Owner never signed in']].map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select class="input" data-f="ordering" aria-label="Ordering">${[['', 'Any ordering'], ['table', 'Table ordering on'], ['wa', 'WhatsApp ordering on'], ['none', 'View only']].map(([k, l]) => `<option value="${k}" ${filters.ordering === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select class="input" data-f="activity" aria-label="Activity">${[['', 'Any activity'], ['scans', 'Scanned in last 30 days'], ['quiet', 'No scans in 30 days'], ['orders', 'Ordered in last 30 days']].map(([k, l]) => `<option value="${k}" ${filters.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select class="input" data-f="sort" aria-label="Sort">${[['name', 'Sort: name'], ['updated', 'Sort: recently updated'], ['scans', 'Sort: most scans (30 d)'], ['orders', 'Sort: most orders (30 d)'], ['new', 'Sort: newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -126,9 +129,10 @@ async function load() {
 const filters = { q: '', type: '', status: '', ordering: '', activity: '', sort: 'name' };
 function matches(p) {
   const needle = filters.q.trim().toLowerCase();
-  if (needle && ![p.name, p.slug, p.owner_email, p.owner_phone, p.city].some((v) => String(v || '').toLowerCase().includes(needle))) return false;
+  if (needle && ![p.name, p.slug, p.owner_email, p.owner_phone, p.city, p.brand_name, p.outlet_label].some((v) => String(v || '').toLowerCase().includes(needle))) return false;
   if (filters.type && p.venue !== filters.type) return false;
   const st = filters.status;
+  if (st === 'pending' && p.approval !== 'pending') return false;
   if (st === 'live' && !(p.published && !p.suspended && !p.archived_at)) return false;
   if (st === 'draft' && p.published) return false;
   if (st === 'paused' && !(p.suspended && !p.archived_at)) return false;
@@ -176,11 +180,13 @@ function card(p) {
     <article class="p-card${p.suspended || p.archived_at ? ' is-paused' : ''}${p.archived_at ? ' is-archived' : ''}" data-slug="${esc(p.slug)}">
       <button class="p-qr" data-act="qr" aria-label="Main QR code for ${esc(p.name)}">${qr}</button>
       <div class="p-main">
-        <div class="p-head"><h3>${esc(p.name)}</h3><span class="pill ${tone}">${label}</span><span class="pill">${esc(venueLabel(p.venue))}</span></div>
+        <div class="p-head"><h3>${esc(p.name)}</h3><span class="pill ${tone}">${label}</span><span class="pill">${esc(venueLabel(p.venue))}</span>${p.brand_slug ? `<span class="pill" title="Brand link: ${esc(brandUrl(p.brand_slug))}">${esc(p.brand_name)} · ${esc(p.outlet_label || 'first outlet')}</span>` : ''}${p.managers ? `<span class="pill">${p.managers} manager${p.managers > 1 ? 's' : ''}</span>` : ''}</div>
         ${p.stat ? `<p class="p-stats"><b>${p.stat.scans}</b> QR scans · <b>${p.stat.links}</b> link opens · <b>${p.stat.orders}</b> orders${Number(p.stat.revenue) ? ` · ₹${Number(p.stat.revenue).toLocaleString('en-IN')}` : ''} <small>last 30 days${p.stat.last_order ? ` · last order ${ago(p.stat.last_order)}` : ''}</small></p>` : ''}
         <p class="p-link"><a href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>
           <button class="link-btn" data-act="copy">Copy</button>
-          <button class="link-btn" data-act="copyshare" title="For WhatsApp, Instagram bio, Google: guests opening it aren't asked for a table">Copy share link</button></p>
+          <button class="link-btn" data-act="copyshare" title="For WhatsApp, Instagram bio, Google: guests opening it aren't asked for a table">Copy share link</button>
+          ${p.brand_slug ? `<button class="link-btn" data-act="copybrand" title="The brand's Instagram link: lists its live outlets">Copy brand link</button>` : ''}</p>
+        ${p.brand_slug && (p.brand_deal_note || p.brand_bulk_price) ? `<p class="p-meta">Bulk deal for ${esc(p.brand_name)}: ${p.brand_bulk_price ? `₹${Number(p.brand_bulk_price).toLocaleString('en-IN')}/month` : ''}${p.brand_deal_note ? `${p.brand_bulk_price ? ' · ' : ''}${esc(p.brand_deal_note)}` : ''}</p>` : ''}
         <p class="p-meta">${p.items} dishes · ${p.videos} videos · ${p.photos} photos · table ordering ${p.ordering ? 'on' : 'off'} · updated ${ago(p.updated_at)}</p>
         <p class="p-meta">${p.owner_email ? esc(p.owner_email) : '<i>no owner email</i>'}${p.owner_phone ? ` · ${esc(p.owner_phone)}` : ''}${p.city ? ` · ${esc(p.city)}` : ''}
           · owner last signed in ${ago(p.owner_last_sign_in)}${p.invited_at ? ` · invited ${ago(p.invited_at)}` : ''}</p>
@@ -192,10 +198,12 @@ function card(p) {
         <button class="btn sm" data-act="restore">Restore</button>
         <button class="btn ghost sm" data-act="details">Details</button>
         <button class="btn danger sm" data-act="delete">Delete for good</button>` : `
-        <button class="btn sm" data-act="edit">Edit menu</button>
+        ${p.approval === 'pending' ? '<button class="btn sm" data-act="approve">Approve outlet</button>' : ''}
+        <button class="btn ${p.approval === 'pending' ? 'ghost ' : ''}sm" data-act="edit">Edit menu</button>
         <button class="btn ghost sm" data-act="qr">QR code</button>
         <button class="btn ghost sm" data-act="invite">${p.invited_at ? 'Resend welcome email' : 'Send welcome email'}</button>
         <button class="btn ghost sm" data-act="details">Details</button>
+        <button class="btn ghost sm" data-act="brand">${p.brand_slug ? 'Brand & deal' : 'Add to a brand'}</button>
         <button class="btn ${p.suspended ? 'sm' : 'danger sm'}" data-act="pause">${p.suspended ? 'Resume menu' : 'Pause menu'}</button>
         <button class="btn ghost sm" data-act="archive">Archive</button>`}
       </div>
@@ -218,6 +226,73 @@ async function onListClick(e) {
     if (act === 'restore') restore(p);
     if (act === 'delete') removeForGood(p);
     if (act === 'wa') setWhatsapp(p, b.checked, b);
+    if (act === 'copybrand') { await navigator.clipboard.writeText(brandUrl(p.brand_slug)).catch(() => {}); ctx.toast('Brand link copied. It lists the brand\'s live outlets: use it in the Instagram bio.'); }
+    if (act === 'approve') approveOutlet(p);
+    if (act === 'brand') brandDialog(p);
+}
+
+/* ---------- Brands with several outlets (supabase/outlets.sql) ---------- */
+export const brandUrl = (brandSlug) => `${menuBase()}?b=${encodeURIComponent(brandSlug)}`;
+const needsOutletsSql = (msg) => /admin_set_outlet|brands|approval|outlet/.test(msg || '');
+
+async function approveOutlet(p) {
+  const ok = await confirmDialog({
+    title: `Approve ${p.name}?`,
+    body: `The owner added this outlet${p.brand_name ? ` to <b>${esc(p.brand_name)}</b>` : ''}. Approving makes its menu link and QR codes work
+      ${p.brand_slug ? ` and lists it on the brand link (${esc(brandUrl(p.brand_slug).replace(/^https?:\/\//, ''))})` : ''}.
+      Bill it as a new outlet subscription${p.brand_bulk_price ? ' (or under the brand\'s bulk deal)' : ''}.
+      ${p.published ? '' : '<br><br>Its menu is still empty: guests see it once the owner publishes.'}`,
+    confirm: 'Approve outlet',
+  });
+  if (!ok) return;
+  const { error } = await ctx.sb.rpc('admin_set_outlet', { p_slug: p.slug, p_approval: 'live' });
+  if (error) { ctx.toast(needsOutletsSql(error.message) ? 'Run supabase/outlets.sql in Supabase first.' : `Couldn't approve: ${error.message}`, true); return; }
+  ctx.toast(`${p.name} is approved.`);
+  load();
+}
+
+async function brandDialog(p) {
+  const brands = [...new Map(list.filter((x) => x.brand_slug).map((x) => [x.brand_slug, x])).values()];
+  let values;
+  const v = await openDialog({
+    title: p.brand_slug ? `${p.brand_name} · brand and deal` : `Add ${p.name} to a brand`,
+    body: `
+      <div class="dlg-grid">
+        <label class="field">Brand <small>outlets of one brand share a brand link for Instagram</small>
+          <select class="input" name="brand">
+            <option value="">No brand (single restaurant)</option>
+            ${brands.map((b) => `<option value="${esc(b.brand_slug)}" ${b.brand_slug === p.brand_slug ? 'selected' : ''}>${esc(b.brand_name)} (${esc(b.brand_slug)})</option>`).join('')}
+          </select></label>
+        <p class="hint">Owners create a brand themselves the first time they add an outlet from their dashboard. Moving an outlet into a brand makes the brand's owner its owner.</p>
+        <label class="field">Outlet area <small>shown in the brand's outlet list</small><input class="input" name="label" maxlength="60" value="${esc(p.outlet_label || '')}" placeholder="e.g. Paschim Vihar"></label>
+        ${p.brand_slug ? `
+        <div class="grid-2">
+          <label class="field">Bulk monthly price (₹) <small>all outlets together</small><input class="input" type="number" min="0" step="1" name="price" value="${esc(p.brand_bulk_price ?? '')}"></label>
+          <label class="field">Brand name<input class="input" name="bname" maxlength="80" value="${esc(p.brand_name || '')}"></label>
+        </div>
+        <label class="field">Deal notes <small>only admins see these</small><textarea class="input" name="note" rows="2">${esc(p.brand_deal_note || '')}</textarea></label>` : ''}
+        <p class="error" id="dlg-err" role="alert"></p>
+      </div>`,
+    buttons: [{ label: 'Cancel', value: 'no', kind: 'ghost' }, { label: 'Save', value: 'yes', submit: true, check: (d) => {
+      const f = d.querySelector('form').elements;
+      values = { brand: f.brand.value, label: f.label.value.trim(), price: f.price?.value ?? null, note: f.note?.value.trim() ?? null, bname: f.bname?.value.trim() ?? null };
+      return true;
+    } }],
+  });
+  if (v !== 'yes') return;
+  const { error } = await ctx.sb.rpc('admin_set_outlet', {
+    p_slug: p.slug, p_label: values.label, p_brand_slug: values.brand === (p.brand_slug || '') ? null : values.brand,
+  });
+  if (error) { ctx.toast(needsOutletsSql(error.message) ? 'Run supabase/outlets.sql in Supabase first.' : `Couldn't save: ${error.message}`, true); return; }
+  if (p.brand_id && values.brand === p.brand_slug) {
+    const { error: e2 } = await ctx.sb.from('brands').update({
+      deal_note: values.note || null, bulk_price: values.price === '' || values.price == null ? null : Math.round(Number(values.price)),
+      ...(values.bname ? { name: values.bname } : {}),
+    }).eq('id', p.brand_id);
+    if (e2) { ctx.toast(`Outlet saved, but the deal couldn't be saved: ${e2.message}`, true); load(); return; }
+  }
+  ctx.toast('Saved.');
+  load();
 }
 
 /* ---------- WhatsApp Ordering (e.g. cloud kitchens): guests send their cart to the restaurant on WhatsApp ---------- */

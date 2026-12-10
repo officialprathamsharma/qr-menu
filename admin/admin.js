@@ -14,6 +14,7 @@ import { makePhotoSet, compressVideo, canCompressVideo, videoDuration, MAX_VIDEO
 import { CONFIG } from '../assets/js/config.js';
 import { renderPartners, partnerFor, invite, setPartnerCtx } from './partners.js';
 import { confirmDialog, openDialog } from './dialog.js';
+import { renderOutlets, outletName } from './outlets.js';
 import { findSizeGroups, mergeSizeGroups } from '../assets/js/sizes.js';
 
 const root = document.getElementById('admin');
@@ -33,6 +34,9 @@ let menu = null;
 let isAdmin = false;
 let adminEditing = false; // an admin editing a restaurant that isn't their own
 let partner = null; // that restaurant's partner row (name, owner email, invited_at…)
+let outlets = []; // every outlet this login can open (supabase/outlets.sql → my_outlets)
+let myRole = 'owner'; // 'owner' or 'manager' of the open outlet
+let approval = 'live'; // 'pending' = a new outlet NomNom hasn't approved yet
 // Invite and password-reset emails land here with "#…&type=invite|recovery" in the URL.
 // Read it before supabase-js consumes the hash, so we can ask the owner to choose a password.
 const authLink = new URLSearchParams(location.hash.slice(1));
@@ -185,6 +189,7 @@ async function boot() {
       if (error) return fatal(`Couldn't load that restaurant: ${error.message}`);
       if (!row) return fatal(`There's no restaurant with the link name "${slug}".`, true);
       adminEditing = row.owner_id !== session.user.id;
+      approval = row.approval || 'live';
       partner = adminEditing ? await partnerFor(sb, slug) : null;
       menu = row.data && Object.keys(row.data).length ? row.data : null;
       // Opening someone else's live menu always asks first (the Partners panel asks before linking here).
@@ -202,10 +207,20 @@ async function boot() {
       renderApp();
       return;
     }
-    const { data: rows, error } = await sb.from('menus').select('slug').eq('owner_id', session.user.id).order('slug');
-    if (error) return fatal(`Couldn't load your restaurant: ${error.message}`);
-    if (!rows?.length) return fatal('This account is not linked to a restaurant yet. Please contact NomNom at contact@heynomnom.in.', true);
-    slug = rows.find((r) => r.slug === slug)?.slug || rows[0].slug;
+    // Owners see every outlet of their brand; managers only theirs. Older databases without outlets.sql: owned menus.
+    const mine = await sb.rpc('my_outlets');
+    if (!mine.error) outlets = mine.data || [];
+    else {
+      const { data: rows, error } = await sb.from('menus').select('slug').eq('owner_id', session.user.id).order('slug');
+      if (error) return fatal(`Couldn't load your restaurant: ${error.message}`);
+      outlets = (rows || []).map((r) => ({ slug: r.slug, name: r.slug, role: 'owner', approval: 'live' }));
+    }
+    if (!outlets.length) return fatal('This account is not linked to a restaurant yet. Please contact NomNom at contact@heynomnom.in.', true);
+    const open = outlets.find((r) => r.slug === slug) || outlets[0];
+    slug = open.slug;
+    myRole = open.role;
+    approval = open.approval || 'live';
+    if (params.get('r') !== slug) history.replaceState(null, '', `?r=${encodeURIComponent(slug)}${location.hash}`);
     const { data: row } = await sb.from('menus').select('*').eq('slug', slug).single();
     menuPaused = row?.archived_at ? 'archived' : row?.suspended ? 'paused' : '';
     menu = row?.data && Object.keys(row.data).length ? row.data : null;
@@ -361,6 +376,8 @@ function renderStart() {
   root.innerHTML = `
     <div class="login"><div style="max-width:420px">
       ${isAdmin ? '<p style="margin-bottom:12px"><a class="btn ghost sm" href="./">← Partners</a></p>' : ''}
+      ${!isAdmin && outlets.length > 1 ? `<p style="margin-bottom:12px"><a class="btn ghost sm" href="?r=${encodeURIComponent(outlets.find((o) => o.slug !== slug).slug)}">← Other outlets</a></p>` : ''}
+      ${approval === 'pending' ? '<p class="hint" style="margin-bottom:10px">New outlet, waiting for NomNom\'s approval. Set up its menu now; guests can open it once it\'s approved.</p>' : ''}
       <h1>${partner ? `Set up ${esc(partner.name)}'s menu` : 'Set up your menu'}</h1>
       <p>Your menu is empty. Start from a sample menu (a full café menu with photos and videos you can edit), or from a blank menu.</p>
       <p style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
@@ -403,7 +420,7 @@ function renderApp() {
     <header class="top">
       ${isAdmin ? '<a class="btn ghost sm" href="./" id="to-partners">← Partners</a>' : ''}
       <span class="product">NomNom <span>Dashboard</span></span>
-      <span class="rest">${esc(menu.name)}</span>
+      ${outlets.length > 1 ? `<select class="input outlet-switch" id="outlet-switch" aria-label="Choose outlet">${outlets.map((o) => `<option value="${esc(o.slug)}" ${o.slug === slug ? 'selected' : ''}>${esc(outletName(o))}${o.approval === 'pending' ? ' (waiting for approval)' : ''}</option>`).join('')}</select>` : `<span class="rest">${esc(menu.name)}</span>`}
       <span class="mode ${MODE === 'live' ? 'live' : ''}">${MODE === 'live' ? 'Live' : 'Demo · saved in this browser'}</span>
       <label class="order-switch" title="On: guests can order from their table. Off: guests can only view the menu.">
         <input type="checkbox" id="ordering-toggle" role="switch" ${menu.ordering?.enabled ? 'checked' : ''}>
@@ -422,14 +439,20 @@ function renderApp() {
       </div>
     </header>
     <nav class="tabs" role="tablist">
-      ${[['orders', 'Orders'], ['items', 'Items'], ['categories', 'Categories'], ['branding', 'Branding'], ['insights', 'Insights'], ['tables', 'Tables & QR']]
+      ${[['orders', 'Orders'], ['items', 'Items'], ['categories', 'Categories'], ['branding', 'Branding'], ['insights', 'Insights'], ['tables', 'Tables & QR'], ...(showOutlets() ? [['outlets', 'Outlets']] : [])]
         .map(([id, l]) => `<button class="tab" role="tab" data-view="${id}" aria-selected="${view === id}">${l}</button>`).join('')}
     </nav>
     ${menuPaused ? `<div class="admin-strip paused" role="note">${adminEditing ? `This menu is <b>${menuPaused}</b>: guests see “Menu unavailable”. ${menuPaused === 'archived' ? 'Restore' : 'Resume'} it from Partners.` : `Your menu is <b>${menuPaused}</b>, so guests see “Menu unavailable”. Please contact NomNom at <a href="mailto:contact@heynomnom.in">contact@heynomnom.in</a>.`}</div>` : ''}
+    ${approval === 'pending' ? `<div class="admin-strip" role="note">This is a new outlet waiting for NomNom's approval. Set up its menu now; guests can open it once it's approved.</div>` : ''}
     ${adminEditing ? `<div class="admin-strip" role="note">Super admin: you're editing <b>${esc(menu.name)}</b>'s menu. Changes go live for their guests when you publish.</div>` : ''}
     <main class="view" id="view"></main>`;
 
   $('#publish').onclick = publish;
+  $('#outlet-switch')?.addEventListener('change', (e) => {
+    if (dirty && !confirm('You have unsaved changes. Switch outlet without publishing?')) { e.target.value = slug; return; }
+    dirty = false;
+    location.href = `?r=${encodeURIComponent(e.target.value)}`;
+  });
   $('#to-partners')?.addEventListener('click', (e) => { if (dirty && !confirm('You have unsaved changes. Leave without publishing?')) e.preventDefault(); else dirty = false; });
   $('#ordering-toggle').onchange = (e) => setOrdering(e.target.checked);
   $('.tabs').onclick = (e) => {
@@ -460,6 +483,9 @@ function renderApp() {
   initOps().then(() => renderView());
 }
 
+// Owners (and super admins) manage outlets and managers; branch managers don't see the tab.
+function showOutlets() { return MODE === 'live' && !adminEditing && myRole === 'owner' && outlets.length > 0; }
+
 function renderView() {
   const v = $('#view');
   v.onclick = null; v.onchange = null; v.oninput = null; // the ops views attach their own handlers
@@ -468,6 +494,7 @@ function renderView() {
   else if (view === 'categories') renderCategories();
   else if (view === 'insights') renderInsights(v);
   else if (view === 'tables') renderTables(v);
+  else if (view === 'outlets' && showOutlets()) getSupabase().then((sb) => renderOutlets(v, { sb, slug, outlets, toast, reload: () => location.reload() }));
   else renderBranding();
 }
 

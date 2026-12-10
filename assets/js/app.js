@@ -11,6 +11,8 @@ import { placeLabel as venuePlace, venueType, roomId } from './venue.js';
 const params = new URLSearchParams(location.search);
 // Each restaurant's menu lives at ?r=<slug>. Without one, show NomNom's own page (never someone's menu).
 const slug = (params.get('r') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+// A brand with several outlets has one link for Instagram, ?b=<brand>: guests choose the outlet (supabase/outlets.sql).
+const brandSlug = slug ? '' : (params.get('b') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
 const tableNo = (params.get('t') || '').replace(/[^\w-]/g, '').slice(0, 12);
 const ua = navigator.userAgent;
 const openedIn = /Instagram/i.test(ua) ? 'instagram' : /FBAN|FBAV|FB_IAB|FBIOS/i.test(ua) ? 'facebook' : /WhatsApp/i.test(ua) ? 'whatsapp'
@@ -168,6 +170,7 @@ function hideSplash() {
 const isDesktop = () => matchMedia('(hover: hover) and (pointer: fine)').matches && innerWidth > 820 && !navigator.maxTouchPoints;
 
 async function init() {
+  if (brandSlug) { await renderBrand(); hideSplash(); return; }
   if (!slug) { renderLanding(); hideSplash(); return; }
   try {
     const loaded = await loadMenu(slug, source);
@@ -308,6 +311,35 @@ function renderGate() {
 const NOMNOM_EMAIL = 'contact@heynomnom.in';
 // Links from a menu to NomNom's website, tagged so heynomnom.in can tell visits from menus apart.
 const nomnomSite = (spot) => `https://heynomnom.in/?utm_source=menu&utm_medium=${spot}&utm_campaign=${encodeURIComponent(slug || 'menu')}`;
+/* The brand link: a plain list of the brand's live outlets. One outlet → straight to its menu. */
+async function renderBrand() {
+  const unavailable = () => {
+    app.innerHTML = `<div class="gate"><div class="gate-card"><h1>Menu not found</h1><p>Please ask a member of staff for help, or scan the QR code on your table.</p></div></div>`;
+  };
+  if (!supabaseEnabled()) return unavailable();
+  let b = null;
+  try {
+    const sb = await getSupabase();
+    b = (await sb.rpc('brand_outlets', { p_brand: brandSlug })).data;
+    sb.rpc('log_brand_visit', { p_brand: brandSlug, p_app: openedIn }).then(() => {}, () => {});
+  } catch { /* shown as not found */ }
+  if (!b) return unavailable();
+  // Guests from the brand link aren't at a table: keep the share-link mode on the outlet's menu.
+  const to = (o) => `?r=${encodeURIComponent(o.slug)}&s=link`;
+  if (b.outlets.length === 1) { location.replace(to(b.outlets[0])); return; }
+  applyTheme(b.theme || {});
+  document.title = `${b.name} · Choose an outlet`;
+  const logo = /^https:\/\//.test(b.logo || '') ? b.logo : '';
+  app.innerHTML = `
+    <div class="gate brand-pick"><div class="gate-card">
+      ${logo ? `<img class="bp-logo" src="${esc(logo)}" alt="" width="72" height="72">` : ''}
+      <h1>${esc(b.name)}</h1>
+      ${b.outlets.length ? `<p>Which outlet's menu would you like to see?</p>
+      <ul class="bp-list">${b.outlets.map((o) => `<li><a class="bp-out" href="${esc(to(o))}"><b>${esc(o.label || o.name)}</b>${icons.arrow}</a></li>`).join('')}</ul>`
+      : '<p>The menu isn\'t available right now. Please ask a member of staff.</p>'}
+    </div></div>`;
+}
+
 function renderLanding() {
   document.title = 'NomNom · Video menus for restaurants';
   app.innerHTML = `

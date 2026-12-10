@@ -644,3 +644,7 @@ main.view.wide { max-width: 1120px; }
 .kind-chips .seg.on { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 600; }
 .kind-chips .seg small { opacity: .75; margin-left: 2px; }
 .kpis.visits { margin-bottom: 14px; }
+
+/* Outlet switcher (brands with several outlets) */
+.outlet-switch { width: auto; max-width: 280px; padding: 6px 10px; font-weight: 600; margin-left: 6px; }
+@media (max-width: 760px) { .outlet-switch { max-width: 160px; } }
