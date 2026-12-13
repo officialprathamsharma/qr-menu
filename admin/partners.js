@@ -10,6 +10,7 @@ import { loadQrLib, qrSvg } from './ops.js';
 import { CONFIG } from '../assets/js/config.js';
 import { VENUE_TYPES, venueLabel } from '../assets/js/venue.js';
 import { renderAnalytics } from './analytics.js';
+import { renderPipeline } from './pipeline.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) =>
@@ -59,6 +60,7 @@ export async function renderPartners(c) {
       <nav class="p-tabs" role="tablist">
         <button class="tab" role="tab" data-ptab="partners" aria-selected="true">Partners</button>
         <button class="tab" role="tab" data-ptab="analytics" aria-selected="false">Analytics</button>
+        <button class="tab" role="tab" data-ptab="pipeline" aria-selected="false">Pipeline</button>
       </nav>
       <div class="top-actions">
         <button class="btn sm" id="p-add">+ Add restaurant</button>
@@ -73,6 +75,7 @@ export async function renderPartners(c) {
     if (!t) return;
     document.querySelectorAll('[data-ptab]').forEach((x) => x.setAttribute('aria-selected', x === t));
     if (t.dataset.ptab === 'analytics') { document.title = 'Analytics · NomNom'; renderAnalytics({ ...ctx, list }, $('#p-view')); }
+    else if (t.dataset.ptab === 'pipeline') { document.title = 'Pipeline · NomNom'; renderPipeline(ctx, $('#p-view')); }
     else { document.title = 'Partners · NomNom'; load(); }
   };
   await load();
@@ -118,7 +121,7 @@ async function load() {
       <select class="input" data-f="status" aria-label="Status">${[['', 'Any status'], ['pending', 'Waiting for approval'], ['live', 'Live'], ['draft', 'Not published'], ['paused', 'Paused'], ['archived', 'Archived'], ['noowner', 'Owner never signed in']].map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select class="input" data-f="ordering" aria-label="Ordering">${[['', 'Any ordering'], ['table', 'Table ordering on'], ['wa', 'WhatsApp ordering on'], ['none', 'View only']].map(([k, l]) => `<option value="${k}" ${filters.ordering === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
       <select class="input" data-f="activity" aria-label="Activity">${[['', 'Any activity'], ['scans', 'Scanned in last 30 days'], ['quiet', 'No scans in 30 days'], ['orders', 'Ordered in last 30 days']].map(([k, l]) => `<option value="${k}" ${filters.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select class="input" data-f="sort" aria-label="Sort">${[['name', 'Sort: name'], ['updated', 'Sort: recently updated'], ['scans', 'Sort: most scans (30 d)'], ['orders', 'Sort: most orders (30 d)'], ['new', 'Sort: newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <select class="input" data-f="sort" aria-label="Sort">${[['signin', 'Sort: owner last signed in'], ['name', 'Sort: name'], ['updated', 'Sort: recently updated'], ['scans', 'Sort: most scans (30 d)'], ['orders', 'Sort: most orders (30 d)'], ['new', 'Sort: newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
     </div>
     <div class="p-list" id="p-list"></div>`;
   $('#p-search').oninput = (e) => { filters.q = e.target.value; drawList(); };
@@ -126,7 +129,7 @@ async function load() {
   drawList();
 }
 
-const filters = { q: '', type: '', status: '', ordering: '', activity: '', sort: 'name' };
+const filters = { q: '', type: '', status: '', ordering: '', activity: '', sort: 'signin' };
 function matches(p) {
   const needle = filters.q.trim().toLowerCase();
   if (needle && ![p.name, p.slug, p.owner_email, p.owner_phone, p.city, p.brand_name, p.outlet_label].some((v) => String(v || '').toLowerCase().includes(needle))) return false;
@@ -147,6 +150,8 @@ function matches(p) {
   return true;
 }
 const SORTS = {
+  // Most recent owner sign-in first; owners who never signed in go last, by name.
+  signin: (a, b) => (new Date(b.owner_last_sign_in || 0) - new Date(a.owner_last_sign_in || 0)) || a.name.localeCompare(b.name),
   name: (a, b) => a.name.localeCompare(b.name),
   updated: (a, b) => new Date(b.updated_at || 0) - new Date(a.updated_at || 0),
   scans: (a, b) => (b.stat?.scans || 0) - (a.stat?.scans || 0),

@@ -81,6 +81,7 @@ const svg = (p) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 const I = {
   up: svg('<path d="m6 15 6-6 6 6"/>'),
   down: svg('<path d="m6 9 6 6 6-6"/>'),
+  top: svg('<path d="M6 4h12M6 16l6-6 6 6"/>'),
   close: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
   more: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>'),
   video: svg('<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>'),
@@ -142,7 +143,33 @@ function readableInk(hex) {
 }
 const categories = () => (menu.sections || []).filter((s) => s.type === 'category');
 const rails = () => (menu.sections || []).filter((s) => s.type === 'tag');
+// Groups that have categories (an empty group never shows on the guest menu); at least the first group.
+const shownGroups = () => { const g = menu.groups.filter((x) => categories().some((c) => c.group === x.id)); return g.length ? g : menu.groups.slice(0, 1); };
 const vegKind = (d) => (d.diet?.veg ? 'veg' : d.diet?.egg ? 'egg' : 'nonveg');
+
+/* Re-render after a move, then show what moved: rows slide from their old place to the new one,
+   the moved row glows briefly, stays in view, and keeps keyboard focus on the same button.
+   `key` is the attribute that identifies a row (data-sec, data-dish, data-id, data-group). */
+function animateMove(rerender, { key, moved, focus }) {
+  const sel = `[${key}]`;
+  const before = new Map([...document.querySelectorAll(sel)].map((el) => [el.getAttribute(key), el.getBoundingClientRect().top]));
+  rerender();
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  for (const el of document.querySelectorAll(sel)) {
+    const old = before.get(el.getAttribute(key));
+    const dy = old == null ? 0 : old - el.getBoundingClientRect().top;
+    if (dy && !reduce) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+  const row = document.querySelector(`[${key}="${CSS.escape(moved)}"]`);
+  if (!row) return;
+  row.classList.remove('just-moved');
+  void row.offsetWidth; // restart the glow when the same row moves twice in a row
+  row.classList.add('just-moved');
+  setTimeout(() => row.classList.remove('just-moved'), 1400);
+  const btn = focus && row.querySelector(focus);
+  (btn && !btn.disabled ? btn : row.querySelector('button:not([disabled])'))?.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+}
 
 /* ---------- Image processing ---------- */
 async function compressImage(file, maxSide = 1280) {
@@ -934,8 +961,7 @@ function onItemListClick(e) {
     const b = menu.dishes.indexOf(siblings[j]);
     [menu.dishes[a], menu.dishes[b]] = [menu.dishes[b], menu.dishes[a]];
     setDirty();
-    renderItemLists();
-    $(`.item[data-id="${CSS.escape(d.id)}"] [data-move="${mv.dataset.move}"]`)?.focus();
+    animateMove(renderItemLists, { key: 'data-id', moved: d.id, focus: `[data-move="${mv.dataset.move}"]` });
   }
 }
 function onItemListChange(e) {
@@ -1359,19 +1385,35 @@ function renderCategories() {
   v.innerHTML = `
     <div class="panel">
       <h3>Categories</h3>
-      <p>Grouped under ${menu.groups.map((g) => `<b>${esc(g.label)}</b>`).join(' and ')} on the guest menu. Order here is the order guests see.</p>
-      ${cats.map((c, i) => `
-        <div class="cat-row" data-sec="${esc(c.id)}">
-          <label class="field">Name<input value="${esc(c.label)}" data-k="label"></label>
-          <label class="field">Subtitle<input value="${esc(c.eyebrow || '')}" data-k="eyebrow" placeholder="e.g. Fresh from the oven"></label>
-          <label class="field">Group<select data-k="group">${menu.groups.map((g) => `<option value="${esc(g.id)}" ${c.group === g.id ? 'selected' : ''}>${esc(g.label)}</option>`).join('')}</select></label>
-          <span class="count">${menu.dishes.filter((d) => d.category === c.match).length} items</span>
-          <span class="reorder">
-            <button class="icon-btn" data-smove="-1" aria-label="Move ${esc(c.label)} up" ${i === 0 ? 'disabled' : ''}>${I.up}</button>
-            <button class="icon-btn" data-smove="1" aria-label="Move ${esc(c.label)} down" ${i === cats.length - 1 ? 'disabled' : ''}>${I.down}</button>
-            <button class="icon-btn" data-sdel aria-label="Delete ${esc(c.label)}" ${menu.dishes.some((d) => d.category === c.match) ? 'disabled title="Move or delete its items first"' : ''}>${I.close}</button>
-          </span>
-        </div>`).join('')}
+      <p>Guests see your menu in this order: ${shownGroups().length > 1 ? 'the groups top to bottom, and inside each group its categories top to bottom. Use the arrows to choose what comes first.' : 'top to bottom. Use the arrows to choose what comes first.'}</p>
+      ${shownGroups().map((g, gi, shown) => {
+        const gc = cats.filter((c) => c.group === g.id);
+        return `
+        <div class="cat-group" data-group="${esc(g.id)}">
+          ${shown.length > 1 ? `
+          <div class="cat-group-head">
+            <h4>${esc(g.label)} <small>${gc.length} categor${gc.length === 1 ? 'y' : 'ies'}</small></h4>
+            <span class="reorder">
+              <button class="btn ghost sm" data-gmove="-1" aria-label="Show ${esc(g.label)} earlier" ${gi === 0 ? 'disabled' : ''}>${I.up}Earlier</button>
+              <button class="btn ghost sm" data-gmove="1" aria-label="Show ${esc(g.label)} later" ${gi === shown.length - 1 ? 'disabled' : ''}>${I.down}Later</button>
+            </span>
+          </div>` : ''}
+          ${gc.length ? '' : '<p class="hint">No categories in this group yet.</p>'}
+          ${gc.map((c, i) => `
+          <div class="cat-row" data-sec="${esc(c.id)}">
+            <label class="field">Name<input value="${esc(c.label)}" data-k="label"></label>
+            <label class="field">Subtitle<input value="${esc(c.eyebrow || '')}" data-k="eyebrow" placeholder="e.g. Fresh from the oven"></label>
+            <label class="field">Group<select data-k="group">${menu.groups.map((o) => `<option value="${esc(o.id)}" ${c.group === o.id ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
+            <span class="count">${menu.dishes.filter((d) => d.category === c.match).length} items</span>
+            <span class="reorder">
+              <button class="icon-btn" data-smove="top" aria-label="Move ${esc(c.label)} to the top" title="Move to the top" ${i === 0 ? 'disabled' : ''}>${I.top}</button>
+              <button class="icon-btn" data-smove="-1" aria-label="Move ${esc(c.label)} up" ${i === 0 ? 'disabled' : ''}>${I.up}</button>
+              <button class="icon-btn" data-smove="1" aria-label="Move ${esc(c.label)} down" ${i === gc.length - 1 ? 'disabled' : ''}>${I.down}</button>
+              <button class="icon-btn" data-sdel aria-label="Delete ${esc(c.label)}" ${menu.dishes.some((d) => d.category === c.match) ? 'disabled title="Move or delete its items first"' : ''}>${I.close}</button>
+            </span>
+          </div>`).join('')}
+        </div>`;
+      }).join('')}
       <form id="add-cat" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
         <input class="input" name="label" placeholder="New category name" required style="flex:1;min-width:180px">
         <select class="input" name="group" style="flex:0 0 140px">${menu.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join('')}</select>
@@ -1380,7 +1422,7 @@ function renderCategories() {
     </div>
     <div class="panel">
       <h3>Featured lists</h3>
-      <p>The large swipeable rails at the top of the menu, e.g. “Most loved” or “Chef’s picks”. Items with a video look best. Use {name} for your restaurant name.</p>
+      <p>The large swipeable rails at the top of the menu, e.g. “Most loved” or “Chef’s picks”. Guests see the lists in this order, and the items in each list from left to right in the order below. Items with a video look best. Use {name} for your restaurant name.</p>
       ${rails().length ? '' : '<p class="hint">No featured lists yet. Add one below.</p>'}
       ${rails().map((r, i, all) => {
         const items = railItems(r);
@@ -1399,9 +1441,10 @@ function renderCategories() {
           </div>
           <ol class="rail-items">
             ${items.map((d, j) => `
-              <li data-dish="${esc(d.id)}">
+              <li data-dish="${esc(d.id)}" data-dish-key="${esc(`${r.id}::${d.id}`)}">
                 <span class="ri-name">${esc(d.name)}${d.video ? ' <small class="ri-tag">video</small>' : ''}</span>
                 <span class="reorder">
+                  <button class="icon-btn sm" data-imove="top" aria-label="Move ${esc(d.name)} to the front" title="Move to the front" ${j === 0 ? 'disabled' : ''}>${I.top}</button>
                   <button class="icon-btn sm" data-imove="-1" aria-label="Move ${esc(d.name)} earlier" ${j === 0 ? 'disabled' : ''}>${I.up}</button>
                   <button class="icon-btn sm" data-imove="1" aria-label="Move ${esc(d.name)} later" ${j === items.length - 1 ? 'disabled' : ''}>${I.down}</button>
                   <button class="icon-btn sm" data-iremove aria-label="Remove ${esc(d.name)} from this list">${I.close}</button>
@@ -1547,6 +1590,12 @@ function renderCategories() {
     const sec = menu.sections.find((s) => s.id === row.dataset.sec);
     sec[k] = e.target.value;
     setDirty();
+    if (k === 'group') {
+      // Show it under its new group, at the end of that group's categories.
+      const last = categories().filter((s) => s.group === sec.group && s !== sec).at(-1);
+      if (last) { menu.sections.splice(menu.sections.indexOf(sec), 1); menu.sections.splice(menu.sections.indexOf(last) + 1, 0, sec); }
+      animateMove(renderCategories, { key: 'data-sec', moved: sec.id, focus: '[data-k="group"]' });
+    }
   };
   v.onclick = async (e) => {
     const row = e.target.closest('[data-sec]');
@@ -1561,18 +1610,22 @@ function renderCategories() {
         const b = menu.sections.indexOf(other);
         [menu.sections[a], menu.sections[b]] = [menu.sections[b], menu.sections[a]];
         setDirty();
-        return renderCategories();
+        return animateMove(renderCategories, { key: 'data-sec', moved: sec.id, focus: `.rail-edit > .cat-row [data-smove="${mv.dataset.smove}"]` });
       }
       const li = e.target.closest('[data-dish]');
-      if (li && e.target.closest('[data-imove]')) {
+      const im = e.target.closest('[data-imove]');
+      if (li && im) {
         const ids = railItems(sec).map((d) => d.id);
         const i = ids.indexOf(li.dataset.dish);
-        const j = i + Number(e.target.closest('[data-imove]').dataset.imove);
-        if (j < 0 || j >= ids.length) return;
-        [ids[i], ids[j]] = [ids[j], ids[i]];
+        if (im.dataset.imove === 'top') ids.unshift(...ids.splice(i, 1));
+        else {
+          const j = i + Number(im.dataset.imove);
+          if (j < 0 || j >= ids.length) return;
+          [ids[i], ids[j]] = [ids[j], ids[i]];
+        }
         sec.order = ids;
         setDirty();
-        return renderCategories();
+        return animateMove(renderCategories, { key: 'data-dish-key', moved: `${sec.id}::${li.dataset.dish}`, focus: `[data-imove="${im.dataset.imove}"]` });
       }
       if (li && e.target.closest('[data-iremove]')) {
         const d = menu.dishes.find((x) => x.id === li.dataset.dish);
@@ -1597,16 +1650,33 @@ function renderCategories() {
       }
       return;
     }
-    if (row && mv) {
-      const list = categories();
-      const c = list.find((s) => s.id === row.dataset.sec);
-      const other = list[list.indexOf(c) + Number(mv.dataset.smove)];
+    const gm = e.target.closest('[data-gmove]');
+    if (gm) {
+      // Swap with the next shown group (groups with no categories don't appear on the menu).
+      const gid = gm.closest('[data-group]').dataset.group;
+      const shown = shownGroups();
+      const other = shown[shown.findIndex((g) => g.id === gid) + Number(gm.dataset.gmove)];
       if (!other) return;
-      const a = menu.sections.indexOf(c);
-      const b = menu.sections.indexOf(other);
-      [menu.sections[a], menu.sections[b]] = [menu.sections[b], menu.sections[a]];
+      const i = menu.groups.findIndex((g) => g.id === gid);
+      const j = menu.groups.indexOf(other);
+      [menu.groups[i], menu.groups[j]] = [menu.groups[j], menu.groups[i]];
       setDirty();
-      renderCategories();
+      const label = menu.groups[j].label;
+      animateMove(renderCategories, { key: 'data-group', moved: gid, focus: `[data-gmove="${gm.dataset.gmove}"]` });
+      return toast(`${label} now shows ${j < i ? 'earlier' : 'later'} on the menu.`);
+    }
+    if (row && mv) {
+      // Categories move within their group: that's the order guests see.
+      const c = menu.sections.find((s) => s.id === row.dataset.sec);
+      const list = categories().filter((s) => s.group === c.group);
+      const i = list.indexOf(c);
+      const target = mv.dataset.smove === 'top' ? list[0] : list[i + Number(mv.dataset.smove)];
+      if (!target || target === c) return;
+      menu.sections.splice(menu.sections.indexOf(c), 1);
+      const at = menu.sections.indexOf(target);
+      menu.sections.splice(mv.dataset.smove === '1' ? at + 1 : at, 0, c);
+      setDirty();
+      animateMove(renderCategories, { key: 'data-sec', moved: c.id, focus: `[data-smove="${mv.dataset.smove}"]` });
     }
     if (row && e.target.closest('[data-sdel]')) {
       menu.sections = menu.sections.filter((s) => s.id !== row.dataset.sec);
