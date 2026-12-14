@@ -134,7 +134,7 @@ function applyBackground(bg) {
   root.setProperty('--line', `color-mix(in srgb, ${ink} ${dark ? 14 : 10}%, transparent)`);
   root.setProperty('--line-strong', `color-mix(in srgb, ${ink} ${dark ? 24 : 18}%, transparent)`);
   root.setProperty('--text', ink);
-  root.setProperty('--muted', mix(ink, 72, bg));
+  root.setProperty('--muted', mix(ink, 78, bg)); // 78%: small grey text stays above 4.5:1 contrast on brand colours
   root.setProperty('--faint', mix(ink, 66, bg));
   root.setProperty('--accent-ink', dark ? 'color-mix(in oklab, var(--primary) 70%, #ffffff)' : 'color-mix(in oklab, var(--primary) 44%, #221c17)');
   root.setProperty('--scrim', dark ? 'rgba(0, 0, 0, 0.6)' : 'rgba(34, 24, 16, 0.42)');
@@ -186,6 +186,13 @@ async function init() {
   normalize();
   applyTheme(data.theme);
   document.title = `${data.name} · Menu`;
+  // Search engines: a published menu also has its own page on heynomnom.in (site/tools/build-restaurants.mjs builds one
+  // for every live menu with 5+ dishes, except test menus). Point to it, so the two don't compete in search results.
+  const NO_SITE_PAGE = new Set(['demo', 'nomnom-test-cafe', 'zz-onboard-test', 'frootys']);
+  const canonical = document.querySelector('link[rel="canonical"]');
+  if (canonical && menuSource === 'supabase' && !NO_SITE_PAGE.has(slug) && (data.dishes || []).length >= 5) {
+    canonical.href = `https://heynomnom.in/restaurants/${slug}/`;
+  }
   try {
     fmtPrice = new Intl.NumberFormat(data.locale || 'en-IN', {
       maximumFractionDigits: 0,
@@ -310,7 +317,7 @@ function renderGate() {
 /* ---------- menu.heynomnom.in with no restaurant: NomNom's own page ---------- */
 const NOMNOM_EMAIL = 'contact@heynomnom.in';
 // Links from a menu to NomNom's website, tagged so heynomnom.in can tell visits from menus apart.
-const nomnomSite = (spot) => `https://heynomnom.in/?utm_source=menu&utm_medium=${spot}&utm_campaign=${encodeURIComponent(slug || 'menu')}`;
+const nomnomSite = (spot) => `https://heynomnom.in/?utm_source=menu&utm_medium=referral&utm_content=${spot}&utm_campaign=${encodeURIComponent(slug || 'menu')}`;
 /* The brand link: a plain list of the brand's live outlets. One outlet → straight to its menu. */
 async function renderBrand() {
   const unavailable = () => {
@@ -344,7 +351,7 @@ function renderLanding() {
   document.title = 'NomNom · Video menus for restaurants';
   app.innerHTML = `
     <div class="gate landing"><div class="gate-card">
-      <img class="land-logo" src="assets/brand/nomnom-logo-t.png" alt="NomNom" width="128" height="76">
+      <img class="land-logo" src="assets/brand/nomnom-logo-t.webp" alt="NomNom" width="128" height="76">
       <h1>Menus guests actually want to read</h1>
       <p>NomNom turns your menu into a QR video menu: short clips of every dish, stories, search and table ordering. Guests just scan, no app.</p>
       <p class="land-note">Looking for a restaurant’s menu? Scan the QR code on your table.</p>
@@ -483,11 +490,11 @@ function renderMenu() {
       ${socialHtml()}
       ${data.footerNote ? `<p class="foot-note">${esc(data.footerNote)}</p>` : ''}
       <p class="foot-disclaimer">Prices, photos, videos and dish details are added by ${esc(data.name || 'the restaurant')} and may change. Prices may not include taxes or charges, and dishes can look different. For allergens or dietary needs, please ask the staff. NomNom provides the menu software and isn't responsible for this content.</p>
-      <a class="made-by" href="${nomnomSite('footer_logo')}" target="_blank" rel="noopener"><span>Menu by</span><img src="assets/brand/nomnom-logo-t.png" alt="NomNom" width="64" height="38"></a>
+      <a class="made-by" href="${nomnomSite('footer_logo')}" target="_blank" rel="noopener"><span>Menu by</span><img src="assets/brand/nomnom-logo-t.webp" alt="NomNom" width="64" height="38"></a>
       <a class="nn-site" href="${nomnomSite('footer_link')}" target="_blank" rel="noopener">Want a menu like this? <b>heynomnom.in</b> ${icons.arrow}</a>
       <p class="foot-legal"><a href="https://heynomnom.in/terms/" target="_blank" rel="noopener">Terms</a><a href="https://heynomnom.in/privacy/" target="_blank" rel="noopener">Privacy</a></p>
     </footer>
-    <div class="sheet" id="sheet" aria-hidden="true">
+    <div class="sheet" id="sheet" aria-hidden="true" inert>
       <div class="sheet-backdrop" data-close></div>
       <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
         <div class="sheet-grab"><span></span></div>
@@ -1338,6 +1345,7 @@ function openSheet(html, { replace = false, kind = 'dish' } = {}) {
   scroll.scrollTop = 0;
   sheet.classList.add('open');
   sheet.setAttribute('aria-hidden', 'false');
+  sheet.inert = false;
   $('#menu-fab')?.classList.remove('show');
   document.documentElement.classList.add('lock');
   if (replace) history.replaceState({ sheet: kind }, '');
@@ -1356,6 +1364,7 @@ function closeSheet(fromPop = false) {
   state.sheetOpen = false;
   sheet.classList.remove('open');
   sheet.setAttribute('aria-hidden', 'true');
+  sheet.inert = true; // closed: its buttons can't take focus either
   document.documentElement.classList.remove('lock');
   $('.sheet-panel', sheet).style.transform = '';
   setTimeout(stopSheetVideo, 380);
