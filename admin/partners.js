@@ -51,102 +51,167 @@ function status(p) {
   return ['live', 'Live · owner not invited'];
 }
 
+/* ---------- Tabs: Partners · Analytics · Pipeline ----------
+   Each tab renders into its own fresh container, so a slow load from the tab you just left can never overwrite the
+   one you opened, and a failed load shows an error with Retry instead of a blank page. The tab lives in the URL hash,
+   so refresh and the back button keep it. */
+const TABS = { partners: 'Partners', analytics: 'Analytics', pipeline: 'Pipeline' };
+let tab = 'partners';
+let host = null; // the current tab's container; anything rendering into an older one is ignored
+const tabFromHash = () => (location.hash.slice(1) in TABS ? location.hash.slice(1) : 'partners');
+
 export async function renderPartners(c) {
   ctx = c;
-  document.title = 'Partners · NomNom';
   ctx.root.innerHTML = `
     <header class="top">
       <span class="product">NomNom <span>Super admin</span></span>
-      <nav class="p-tabs" role="tablist">
-        <button class="tab" role="tab" data-ptab="partners" aria-selected="true">Partners</button>
-        <button class="tab" role="tab" data-ptab="analytics" aria-selected="false">Analytics</button>
-        <button class="tab" role="tab" data-ptab="pipeline" aria-selected="false">Pipeline</button>
+      <nav class="p-tabs" role="tablist" aria-label="Super admin">
+        ${Object.entries(TABS).map(([k, l]) => `<button class="tab" role="tab" id="ptab-${k}" data-ptab="${k}" aria-controls="p-view" aria-selected="false" tabindex="-1">${l}</button>`).join('')}
       </nav>
       <div class="top-actions">
         <button class="btn sm" id="p-add">+ Add restaurant</button>
         <button class="btn ghost sm" id="p-signout">Sign out</button>
       </div>
     </header>
-    <main class="view wide" id="p-view"><p class="empty-note">Loading partners…</p></main>`;
+    <main class="view wide" id="p-view" role="tabpanel"></main>`;
   $('#p-add').onclick = addRestaurant;
   $('#p-signout').onclick = ctx.signOut;
-  document.querySelector('.p-tabs').onclick = (e) => {
-    const t = e.target.closest('[data-ptab]');
-    if (!t) return;
-    document.querySelectorAll('[data-ptab]').forEach((x) => x.setAttribute('aria-selected', x === t));
-    if (t.dataset.ptab === 'analytics') { document.title = 'Analytics · NomNom'; renderAnalytics({ ...ctx, list }, $('#p-view')); }
-    else if (t.dataset.ptab === 'pipeline') { document.title = 'Pipeline · NomNom'; renderPipeline(ctx, $('#p-view')); }
-    else { document.title = 'Partners · NomNom'; load(); }
+  const nav = document.querySelector('.p-tabs');
+  nav.onclick = (e) => { const t = e.target.closest('[data-ptab]'); if (t) showTab(t.dataset.ptab, { push: true }); };
+  nav.onkeydown = (e) => { // arrow keys move between tabs (WAI-ARIA tabs pattern)
+    const keys = Object.keys(TABS);
+    const i = keys.indexOf(tab);
+    const next = { ArrowRight: keys[(i + 1) % keys.length], ArrowLeft: keys[(i + keys.length - 1) % keys.length], Home: keys[0], End: keys.at(-1) }[e.key];
+    if (!next) return;
+    e.preventDefault();
+    showTab(next, { push: true });
+    $(`#ptab-${next}`).focus();
   };
-  await load();
+  window.onhashchange = () => { if (tabFromHash() !== tab) showTab(tabFromHash()); };
+  await showTab(tabFromHash());
 }
 
-async function load() {
-  const view = $('#p-view');
-  const { data, error } = await ctx.sb.rpc('admin_partners');
-  if (error) {
-    view.innerHTML = `<p class="error">Couldn't load partners: ${esc(error.message)}</p>`;
-    return;
+async function showTab(name, { push = false } = {}) {
+  tab = name in TABS ? name : 'partners';
+  if (push && location.hash.slice(1) !== tab) history.replaceState(null, '', tab === 'partners' ? location.pathname + location.search : `#${tab}`);
+  document.querySelectorAll('[data-ptab]').forEach((x) => {
+    const on = x.dataset.ptab === tab;
+    x.setAttribute('aria-selected', on);
+    x.tabIndex = on ? 0 : -1;
+  });
+  $('#p-view').setAttribute('aria-labelledby', `ptab-${tab}`);
+  document.title = `${TABS[tab]} · NomNom`;
+  const el = document.createElement('div');
+  el.className = 'p-pane';
+  el.innerHTML = `<p class="empty-note">Loading ${TABS[tab].toLowerCase()}…</p>`;
+  $('#p-view').replaceChildren(el);
+  host = el;
+  try {
+    if (tab === 'analytics') {
+      if (!list.length) await fetchPartners(); // analytics needs the partner list (types, names)
+      if (host === el) await renderAnalytics({ ...ctx, list }, el);
+    } else if (tab === 'pipeline') await renderPipeline(ctx, el);
+    else await load();
+  } catch (err) {
+    if (host !== el) return;
+    el.innerHTML = `<div class="panel"><p class="error">Couldn't open ${TABS[tab]}: ${esc(err?.message || err)}</p><button class="btn sm" data-retry>Try again</button></div>`;
+    $('[data-retry]', el).onclick = () => showTab(tab);
   }
-  list = data || [];
-  // WhatsApp Ordering lives in each menu's data (see supabase/whatsapp-ordering.sql).
-  const { data: wa } = await ctx.sb.from('menus').select('slug, wa:data->whatsappOrdering');
-  const waBySlug = new Map((wa || []).map((r) => [r.slug, r.wa || {}]));
-  list.forEach((p) => { p.wa = waBySlug.get(p.slug) || {}; });
-  // Venue type (Partners → Details) and the last 30 days' QR scans and orders (needs scans-and-stats.sql).
-  const [{ data: types }, { data: stats }] = await Promise.all([
+}
+
+async function fetchPartners() {
+  const { data, error } = await ctx.sb.rpc('admin_partners');
+  if (error) throw new Error(`Couldn't load partners: ${error.message}`);
+  const rows = data || [];
+  // WhatsApp Ordering lives in each menu's data; venue type in partners; the last 30 days' scans and orders come
+  // from admin_stats (scans-and-stats.sql). These are extras: if one fails the list still shows.
+  const [wa, types, stats] = await Promise.all([
+    ctx.sb.from('menus').select('slug, wa:data->whatsappOrdering'),
     ctx.sb.from('partners').select('slug, venue_type'),
     ctx.sb.rpc('admin_stats', { p_from: new Date(Date.now() - 30 * 864e5).toISOString(), p_to: new Date(Date.now() + 60e3).toISOString() }),
   ]);
-  const typeBySlug = new Map((types || []).map((r) => [r.slug, r.venue_type]));
-  const statBySlug = new Map((stats?.per || []).map((r) => [r.slug, r]));
-  list.forEach((p) => { p.venue = typeBySlug.get(p.slug) || 'restaurant'; p.stat = statBySlug.get(p.slug) || null; });
+  const waBySlug = new Map((wa.data || []).map((r) => [r.slug, r.wa || {}]));
+  const typeBySlug = new Map((types.data || []).map((r) => [r.slug, r.venue_type]));
+  const statBySlug = new Map((stats.data?.per || []).map((r) => [r.slug, r]));
+  rows.forEach((p) => {
+    p.wa = waBySlug.get(p.slug) || {};
+    p.venue = typeBySlug.get(p.slug) || 'restaurant';
+    p.stat = statBySlug.get(p.slug) || null;
+  });
+  list = rows;
+  return rows;
+}
+
+// After an action: refresh the list, and say so if it fails instead of leaving an unhandled error.
+function reload() { load().catch((err) => ctx.toast(err?.message || String(err), true)); }
+
+// Reloads the Partners list (after an action). Does nothing while another tab is open.
+async function load() {
+  if (tab !== 'partners') return;
+  const el = host;
+  await fetchPartners();
   try { await loadQrLib(); } catch { /* QR thumbnails stay empty; the dialog shows the error */ }
-  const current = list.filter((p) => !p.archived_at);
-  const live = current.filter((p) => p.published && !p.suspended).length;
-  const paused = current.filter((p) => p.suspended).length;
-  const active = current.filter((p) => p.owner_last_sign_in).length;
-  const pending = current.filter((p) => p.approval === 'pending').length;
-  view.innerHTML = `
-    <div class="p-kpis">
-      <div class="kpi"><span>Active restaurants</span><b>${current.length - paused}</b></div>
-      <div class="kpi"><span>Menus live</span><b>${live}</b></div>
-      <div class="kpi"><span>Owners signed in</span><b>${active}</b></div>
-      <div class="kpi"><span>Paused</span><b>${paused}</b></div>
-      ${pending ? `<div class="kpi"><span>Outlets to approve</span><b>${pending}</b></div>` : ''}
-    </div>
+  if (el !== host || tab !== 'partners') return; // the user moved on while this loaded
+  el.innerHTML = `
     <div class="p-tools">
-      <input class="input" id="p-search" type="search" placeholder="Search by name, link, owner or city" aria-label="Search partners" value="${esc(filters.q)}">
-      <select class="input" data-f="type" aria-label="Venue type"><option value="">All types</option>${VENUE_TYPES.map(([k, l]) => `<option value="${k}" ${filters.type === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <select class="input" data-f="status" aria-label="Status">${[['', 'Any status'], ['pending', 'Waiting for approval'], ['live', 'Live'], ['draft', 'Not published'], ['paused', 'Paused'], ['archived', 'Archived'], ['noowner', 'Owner never signed in']].map(([k, l]) => `<option value="${k}" ${filters.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select class="input" data-f="ordering" aria-label="Ordering">${[['', 'Any ordering'], ['table', 'Table ordering on'], ['wa', 'WhatsApp ordering on'], ['none', 'View only']].map(([k, l]) => `<option value="${k}" ${filters.ordering === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select class="input" data-f="activity" aria-label="Activity">${[['', 'Any activity'], ['scans', 'Scanned in last 30 days'], ['quiet', 'No scans in 30 days'], ['orders', 'Ordered in last 30 days']].map(([k, l]) => `<option value="${k}" ${filters.activity === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <select class="input" data-f="sort" aria-label="Sort">${[['signin', 'Sort: owner last signed in'], ['name', 'Sort: name'], ['updated', 'Sort: recently updated'], ['scans', 'Sort: most scans (30 d)'], ['orders', 'Sort: most orders (30 d)'], ['new', 'Sort: newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <input class="input" id="p-search" type="search" placeholder="Search by name, link, owner, phone or city" aria-label="Search partners" value="${esc(filters.q)}">
+      <select class="input" data-f="sort" aria-label="Sort">${[['signin', 'Owner last signed in'], ['name', 'Name A–Z'], ['updated', 'Recently updated'], ['scans', 'Most scans (30 d)'], ['orders', 'Most orders (30 d)'], ['new', 'Newest']].map(([k, l]) => `<option value="${k}" ${filters.sort === k ? 'selected' : ''}>Sort: ${l}</option>`).join('')}</select>
     </div>
-    <div class="p-list" id="p-list"></div>`;
-  $('#p-search').oninput = (e) => { filters.q = e.target.value; drawList(); };
-  view.querySelectorAll('[data-f]').forEach((x) => { x.onchange = () => { filters[x.dataset.f] = x.value; drawList(); }; });
+    <div class="p-filters" id="p-filters"></div>
+    <div class="p-list" id="p-list" aria-live="polite"></div>`;
+  $('#p-search', el).oninput = (e) => { filters.q = e.target.value; saveFilters(); drawList(); };
+  $('[data-f="sort"]', el).onchange = (e) => { filters.sort = e.target.value; saveFilters(); drawList(); };
+  $('#p-filters', el).onclick = (e) => {
+    const b = e.target.closest('[data-chip]');
+    if (!b) return;
+    const [group, value] = b.dataset.chip.split(':');
+    filters[group] = filters[group] === value && group !== 'view' ? '' : value; // tap again to clear (except the main view)
+    saveFilters();
+    drawList();
+  };
+  $('#p-list', el).onclick = onListClick;
   drawList();
 }
 
-const filters = { q: '', type: '', status: '', ordering: '', activity: '', sort: 'signin' };
-function matches(p) {
+/* ---------- Quick filters: one tap, counts on every chip ---------- */
+const VIEWS = [
+  ['all', 'All', (p) => !p.archived_at],
+  ['live', 'Live', (p) => !p.archived_at && p.published && !p.suspended && p.approval !== 'pending'],
+  ['active', 'Owner active', (p) => !p.archived_at && Boolean(p.owner_last_sign_in)],
+  ['invited', 'Owner invited', (p) => !p.archived_at && !p.owner_last_sign_in && Boolean(p.invited_at)],
+  ['notinvited', 'Not invited', (p) => !p.archived_at && !p.owner_last_sign_in && !p.invited_at],
+  ['draft', 'Not published', (p) => !p.archived_at && !p.published],
+  ['pending', 'To approve', (p) => !p.archived_at && p.approval === 'pending'],
+  ['paused', 'Paused', (p) => !p.archived_at && p.suspended],
+  ['archived', 'Archived', (p) => Boolean(p.archived_at)],
+];
+const EXTRAS = [
+  ['scans', 'Scanned in 30 d', (p) => p.stat?.scans > 0],
+  ['quiet', 'No scans in 30 d', (p) => !(p.stat?.scans > 0)],
+  ['orders', 'Ordered in 30 d', (p) => p.stat?.orders > 0],
+  ['table', 'Table ordering', (p) => Boolean(p.ordering)],
+  ['wa', 'WhatsApp ordering', (p) => Boolean(p.wa?.enabled)],
+  ['videos', 'Has videos', (p) => p.videos > 0],
+  ['novideos', 'No videos', (p) => !(p.videos > 0)],
+];
+const FILTER_KEY = 'nomnom:partners-filters';
+const filters = { q: '', view: 'all', type: '', extra: '', sort: 'signin' };
+try { Object.assign(filters, JSON.parse(sessionStorage.getItem(FILTER_KEY) || '{}')); } catch { /* fresh filters */ }
+if (!VIEWS.some(([k]) => k === filters.view)) filters.view = 'all';
+const saveFilters = () => { try { sessionStorage.setItem(FILTER_KEY, JSON.stringify(filters)); } catch { /* private mode */ } };
+
+const textMatch = (p) => {
   const needle = filters.q.trim().toLowerCase();
-  if (needle && ![p.name, p.slug, p.owner_email, p.owner_phone, p.city, p.brand_name, p.outlet_label].some((v) => String(v || '').toLowerCase().includes(needle))) return false;
-  if (filters.type && p.venue !== filters.type) return false;
-  const st = filters.status;
-  if (st === 'pending' && p.approval !== 'pending') return false;
-  if (st === 'live' && !(p.published && !p.suspended && !p.archived_at)) return false;
-  if (st === 'draft' && p.published) return false;
-  if (st === 'paused' && !(p.suspended && !p.archived_at)) return false;
-  if (st === 'archived' && !p.archived_at) return false;
-  if (st === 'noowner' && p.owner_last_sign_in) return false;
-  if (filters.ordering === 'table' && !p.ordering) return false;
-  if (filters.ordering === 'wa' && !p.wa.enabled) return false;
-  if (filters.ordering === 'none' && (p.ordering || p.wa.enabled)) return false;
-  if (filters.activity === 'scans' && !(p.stat?.scans > 0)) return false;
-  if (filters.activity === 'quiet' && p.stat?.scans > 0) return false;
-  if (filters.activity === 'orders' && !(p.stat?.orders > 0)) return false;
+  return !needle || [p.name, p.slug, p.owner_email, p.owner_phone, p.city, p.brand_name, p.outlet_label].some((v) => String(v || '').toLowerCase().includes(needle));
+};
+const viewTest = (k) => (VIEWS.find(([x]) => x === k) || VIEWS[0])[2];
+const extraTest = (k) => EXTRAS.find(([x]) => x === k)?.[2] || (() => true);
+const typeTest = (k) => (p) => !k || p.venue === k;
+function matches(p, skip = '') {
+  if (!textMatch(p)) return false;
+  if (skip !== 'view' && !viewTest(filters.view)(p)) return false;
+  if (skip !== 'type' && !typeTest(filters.type)(p)) return false;
+  if (skip !== 'extra' && !extraTest(filters.extra)(p)) return false;
   return true;
 }
 const SORTS = {
@@ -159,21 +224,44 @@ const SORTS = {
   new: (a, b) => new Date(b.created_at || b.updated_at || 0) - new Date(a.created_at || a.updated_at || 0),
 };
 
-function drawList() {
-  const el = $('#p-list');
-  const rows = list.filter(matches).sort(SORTS[filters.sort] || SORTS.name);
-  if (!rows.length) { el.innerHTML = `<p class="empty-note">${list.length ? 'No match.' : 'No restaurants yet. Use “Add restaurant”.'}</p>`; return; }
-  // Paused, then archived restaurants live in their own sections below the active ones.
-  const activeRows = rows.filter((p) => !p.suspended && !p.archived_at);
-  const pausedRows = rows.filter((p) => p.suspended && !p.archived_at);
-  const archivedRows = rows.filter((p) => p.archived_at);
-  const split = pausedRows.length || archivedRows.length;
+function chipRow(label, group, items, current, count, { hideEmpty = false } = {}) {
+  const chips = items.map(([k, l, test]) => {
+    const n = count(test);
+    if (hideEmpty && !n && current !== k) return '';
+    const on = current === k;
+    return `<button type="button" class="chip${on ? ' on' : ''}" data-chip="${group}:${k}" aria-pressed="${on}">${esc(l)}<span class="n">${n}</span></button>`;
+  }).join('');
+  return `<div class="chip-row" role="group" aria-label="${esc(label)}"><span class="chip-label">${esc(label)}</span>${chips}</div>`;
+}
+
+function drawFilters(el) {
+  const types = [...new Set(list.map((p) => p.venue))];
+  const typeItems = [['', 'All types', () => true], ...VENUE_TYPES.filter(([k]) => types.includes(k)).map(([k, l]) => [k, l, typeTest(k)])];
   el.innerHTML = `
-    ${split ? `<h2 class="p-sec first">Active <small>${activeRows.length}</small></h2>` : ''}
-    ${activeRows.length ? activeRows.map(card).join('') : '<p class="empty-note">No active restaurants match.</p>'}
-    ${pausedRows.length ? `<h2 class="p-sec">Paused <small>${pausedRows.length} · menu link and QR codes are off</small></h2>${pausedRows.map(card).join('')}` : ''}
-    ${archivedRows.length ? `<h2 class="p-sec">Archived <small>${archivedRows.length} · menu link and QR codes are off · restore or delete for good</small></h2>${archivedRows.map(card).join('')}` : ''}`;
-  el.onclick = onListClick;
+    ${chipRow('Show', 'view', VIEWS, filters.view, (test) => list.filter((p) => matches(p, 'view') && test(p)).length, { hideEmpty: true })}
+    ${types.length > 1 ? chipRow('Type', 'type', typeItems, filters.type, (test) => list.filter((p) => matches(p, 'type') && test(p)).length) : ''}
+    ${chipRow('Activity', 'extra', EXTRAS, filters.extra, (test) => list.filter((p) => matches(p, 'extra') && test(p)).length)}
+    ${filters.q || filters.type || filters.extra || filters.view !== 'all' ? '<button type="button" class="link-btn p-clear" data-clear>Clear filters</button>' : ''}`;
+  const clear = $('[data-clear]', el);
+  if (clear) clear.onclick = () => { Object.assign(filters, { q: '', view: 'all', type: '', extra: '' }); saveFilters(); const s = $('#p-search', host); if (s) s.value = ''; drawList(); };
+}
+
+function drawList() {
+  if (!host || tab !== 'partners') return;
+  const el = $('#p-list', host);
+  const fl = $('#p-filters', host);
+  if (!el) return;
+  if (fl) drawFilters(fl);
+  const rows = list.filter((p) => matches(p)).sort(SORTS[filters.sort] || SORTS.name);
+  if (!rows.length) { el.innerHTML = `<p class="empty-note">${list.length ? 'Nothing matches these filters.' : 'No restaurants yet. Use “Add restaurant”.'}</p>`; return; }
+  // In "All", paused restaurants get their own section below the active ones.
+  const activeRows = rows.filter((p) => !p.suspended || p.archived_at);
+  const pausedRows = filters.view === 'all' ? rows.filter((p) => p.suspended && !p.archived_at) : [];
+  const shown = filters.view === 'all' ? activeRows : rows;
+  el.innerHTML = `
+    <p class="p-count">${rows.length} ${rows.length === 1 ? 'restaurant' : 'restaurants'}</p>
+    ${shown.map(card).join('')}
+    ${pausedRows.length ? `<h2 class="p-sec">Paused <small>${pausedRows.length} · menu link and QR codes are off</small></h2>${pausedRows.map(card).join('')}` : ''}`;
 }
 
 function card(p) {
@@ -253,7 +341,7 @@ async function approveOutlet(p) {
   const { error } = await ctx.sb.rpc('admin_set_outlet', { p_slug: p.slug, p_approval: 'live' });
   if (error) { ctx.toast(needsOutletsSql(error.message) ? 'Run supabase/outlets.sql in Supabase first.' : `Couldn't approve: ${error.message}`, true); return; }
   ctx.toast(`${p.name} is approved.`);
-  load();
+  reload();
 }
 
 async function brandDialog(p) {
@@ -294,10 +382,10 @@ async function brandDialog(p) {
       deal_note: values.note || null, bulk_price: values.price === '' || values.price == null ? null : Math.round(Number(values.price)),
       ...(values.bname ? { name: values.bname } : {}),
     }).eq('id', p.brand_id);
-    if (e2) { ctx.toast(`Outlet saved, but the deal couldn't be saved: ${e2.message}`, true); load(); return; }
+    if (e2) { ctx.toast(`Outlet saved, but the deal couldn't be saved: ${e2.message}`, true); reload(); return; }
   }
   ctx.toast('Saved.');
-  load();
+  reload();
 }
 
 /* ---------- WhatsApp Ordering (e.g. cloud kitchens): guests send their cart to the restaurant on WhatsApp ---------- */
@@ -331,7 +419,7 @@ async function setWhatsapp(p, on, input) {
     return;
   }
   ctx.toast(on ? `WhatsApp Ordering is ON for ${p.name}.` : `WhatsApp Ordering is OFF for ${p.name}.`);
-  load();
+  reload();
 }
 
 const needsSql = (msg) => /archived_at|admin_delete_restaurant/.test(msg || '');
@@ -353,7 +441,7 @@ async function archive(p) {
     return;
   }
   ctx.toast(`${p.name} is archived. Its menu and QR codes now show “Menu unavailable”.`);
-  load();
+  reload();
 }
 
 async function restore(p) {
@@ -366,7 +454,7 @@ async function restore(p) {
   const { error, count } = await ctx.sb.from('menus').update({ archived_at: null, suspended: false }, { count: 'exact' }).eq('slug', p.slug);
   if (error || count === 0) { ctx.toast(`Couldn't restore: ${error?.message || 'not allowed'}`, true); return; }
   ctx.toast(`${p.name} is live again.`);
-  load();
+  reload();
 }
 
 /* ---------- Delete for good (archived only): menu, details, orders, photos and videos ---------- */
@@ -397,7 +485,7 @@ async function removeForGood(p) {
     return;
   }
   ctx.toast(mediaErr ? `${p.name} is deleted, but some files couldn't be removed: ${mediaErr}` : `${p.name} is deleted.`, Boolean(mediaErr));
-  load();
+  reload();
 }
 
 /** Remove every file under <slug>/ in the media bucket (folders are listed one level at a time). */
@@ -440,7 +528,7 @@ async function setPaused(p, pause) {
     return;
   }
   ctx.toast(pause ? `${p.name} is paused. Its menu and QR codes now show “Menu unavailable”.` : `${p.name} is live again.`);
-  load();
+  reload();
 }
 
 /* ---------- Edit a partner's menu: always ask first ---------- */
@@ -512,7 +600,7 @@ export async function invite(p, { afterPublish = false } = {}) {
   let msg = error?.message;
   if (error?.context?.json) { try { msg = (await error.context.json()).error || msg; } catch { /* keep msg */ } }
   if (error) { ctx.toast(`Couldn't send the email: ${msg}`, true); return false; }
-  if ($('#p-list')) load();
+  reload();
   if (data.welcome_url) {
     // Also hand the link over, so it can go on WhatsApp too.
     const wa = p.owner_phone ? `https://wa.me/${String(p.owner_phone).replace(/\D/g, '').replace(/^0+/, '').replace(/^(?=\d{10}$)/, '91')}?text=${encodeURIComponent(`Hi! Your NomNom dashboard for ${p.name} is ready. Set your password here (link works until ${data.expires}): ${data.welcome_url}`)}` : '';
@@ -613,11 +701,11 @@ async function details(p) {
     const { data: row } = await ctx.sb.from('menus').select('data').eq('slug', p.slug).single();
     if (row?.data && Object.keys(row.data).length) {
       const { error: e2 } = await ctx.sb.from('menus').update({ data: { ...row.data, venueType: values.venue_type } }).eq('slug', p.slug);
-      if (e2) { ctx.toast(`Details saved, but the menu's type couldn't be updated: ${e2.message}`, true); load(); return; }
+      if (e2) { ctx.toast(`Details saved, but the menu's type couldn't be updated: ${e2.message}`, true); reload(); return; }
     }
   }
   ctx.toast('Details saved.');
-  load();
+  reload();
 }
 
 /** Partner row for one slug (used by the menu editor in admin mode), with its venue type. */

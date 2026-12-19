@@ -399,6 +399,18 @@ main.view.wide { max-width: 1120px; }
 .p-tools { margin: 18px 0 12px; display: flex; gap: 8px; flex-wrap: wrap; }
 .p-tools #p-search { flex: 1 1 260px; }
 .p-tools select { flex: 0 1 auto; width: auto; }
+.p-filters { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
+.chip-row { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
+.chip-row::-webkit-scrollbar { display: none; }
+.chip-label { flex: 0 0 64px; color: var(--faint); font-size: var(--fs-2xs); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 12px; border-radius: var(--radius-pill); border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); font: inherit; font-size: var(--fs-sm); cursor: pointer; white-space: nowrap; transition: background var(--dur-1), color var(--dur-1), border-color var(--dur-1); }
+.chip:hover { color: var(--text); border-color: var(--primary-line); }
+.chip:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.chip .n { font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: var(--radius-pill); background: color-mix(in srgb, currentColor 14%, transparent); }
+.chip.on { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 600; }
+.p-clear { align-self: flex-start; }
+.p-count { color: var(--faint); font-size: var(--fs-xs); margin: 0 0 -4px; }
+@media (max-width: 560px) { .chip-label { display: none; } }
 .p-stats { font-size: var(--fs-sm); margin: 2px 0; }
 .p-stats small { color: var(--faint); }
 .p-tabs { display: flex; gap: 4px; }
@@ -729,3 +741,6 @@ main.view.wide { max-width: 1120px; }
 .pl-events .ev-stage span { color: var(--muted); }
 .btn.danger-text { color: var(--danger); margin-right: auto; }
 @media (max-width: 900px) { .pipe-kpis { grid-template-columns: 1fr 1fr; } .pl-form { grid-template-columns: 1fr 1fr; } .pl-form .span2 { grid-column: span 2; } }
+
+.done-today summary .warn { color: var(--warn); font-weight: 600; }
+@media (min-width: 900px) { .chip-row { flex-wrap: wrap; overflow: visible; } }

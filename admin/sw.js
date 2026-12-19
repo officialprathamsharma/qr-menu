@@ -7,15 +7,23 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: e.data?.text() || 'NomNom' }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'NomNom', {
-    body: d.body || '',
-    tag: d.tag || undefined, // the same order or request replaces, never stacks
-    renotify: Boolean(d.tag),
-    requireInteraction: true,
-    icon: 'icon-192.png',
-    badge: 'icon-192.png',
-    data: { url: d.url || '/admin/' },
-  }));
+  e.waitUntil((async () => {
+    const tag = d.tag || undefined; // the same order or request replaces, never stacks
+    // If the open dashboard already showed this one, replace it quietly instead of buzzing twice.
+    const shown = tag ? await self.registration.getNotifications({ tag }) : [];
+    await self.registration.showNotification(d.title || 'NomNom', {
+      body: d.body || '',
+      tag,
+      renotify: Boolean(tag) && !shown.length,
+      requireInteraction: true,
+      // Android shows an alert as a pop-up (heads-up) only with sound or vibration; vibration also works on silent.
+      vibrate: [220, 120, 220, 120, 420],
+      timestamp: Date.now(),
+      icon: 'icon-192.png',
+      badge: 'icon-192.png',
+      data: { url: d.url || '/admin/' },
+    });
+  })());
 });
 
 self.addEventListener('notificationclick', (e) => {

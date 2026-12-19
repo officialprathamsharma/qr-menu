@@ -36,9 +36,11 @@ export async function renderAnalytics(ctx, el) {
     <div id="an-body"><p class="empty-note">Loading…</p></div>`;
   el.querySelectorAll('[data-range]').forEach((b) => { b.onclick = () => { range = b.dataset.range; renderAnalytics(ctx, el); }; });
   $('#an-type', el).onchange = (e) => { typeFilter = e.target.value; renderAnalytics(ctx, el); };
+  const tok = (el.__load = (el.__load || 0) + 1); // a newer range click wins over a slower older load
   const from = startOfDayIST(Number(range) - 1);
   const to = new Date(Date.now() + 60e3);
   const { data, error } = await ctx.sb.rpc('admin_stats', { p_from: from.toISOString(), p_to: to.toISOString() });
+  if (el.__load !== tok) return;
   if (error) {
     $('#an-body', el).innerHTML = `<p class="error">Couldn't load analytics: ${esc(error.message)}. Run <code>supabase/scans-and-stats.sql</code> in the Supabase SQL editor first.</p>`;
     return;

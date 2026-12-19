@@ -49,7 +49,11 @@ const tokenType = params.get('type') === 'recovery' ? 'recovery' : 'invite';
 // The 7-day welcome link from the onboarding email: ?welcome=<token> (see supabase/functions/welcome-link).
 let welcomeToken = params.get('welcome'); // read once: after it's used, boot() must not open it again
 let dirty = false;
-let view = supabaseEnabled() ? 'orders' : 'items';
+const VIEWS = ['orders', 'items', 'categories', 'branding', 'insights', 'tables', 'outlets'];
+// The open tab survives a refresh (per browser tab), so a reload doesn't throw the owner back to Orders.
+let view = (() => { try { const v = sessionStorage.getItem('qrdash:view'); if (VIEWS.includes(v)) return v; } catch { /* private mode */ } return supabaseEnabled() ? 'orders' : 'items'; })();
+let viewSeq = 0; // bumps on every tab render; async work from an older render checks it and stops
+let popCloserBound = false;
 let itemSearch = '';
 let itemCat = 'all';
 let editing = null; // { draft, isNew }
@@ -493,7 +497,13 @@ function renderApp() {
   const more = $('#more');
   const pop = $('#more-pop');
   more.onclick = () => { pop.hidden = !pop.hidden; more.setAttribute('aria-expanded', !pop.hidden); };
-  document.addEventListener('click', (e) => { if (!e.target.closest('.top-actions')) { pop.hidden = true; more.setAttribute('aria-expanded', 'false'); } });
+  if (!popCloserBound) { // bound once: renderApp can run more than once
+    popCloserBound = true;
+    document.addEventListener('click', (e) => {
+      const p = $('#more-pop');
+      if (p && !e.target.closest('.top-actions')) { p.hidden = true; $('#more')?.setAttribute('aria-expanded', 'false'); }
+    });
+  }
   pop.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'export') exportJson();
@@ -507,22 +517,43 @@ function renderApp() {
   });
   $('#import').onchange = importJson;
   setDirty(dirty);
-  initOps().then(() => renderView());
+  if (view === 'outlets' && !showOutlets()) view = 'orders';
+  if (view !== 'orders' && view !== 'insights') renderView(); // these don't need live orders: show them at once
+  initOps()
+    .catch((err) => toast(`Live orders couldn't connect (${err?.message || err}). Reload to try again.`, true))
+    .finally(() => { if (view === 'orders' || view === 'insights') renderView(); });
 }
 
 // Owners (and super admins) manage outlets and managers; branch managers don't see the tab.
 function showOutlets() { return MODE === 'live' && !adminEditing && myRole === 'owner' && outlets.length > 0; }
 
+/* Every tab renders into a fresh #view. A slow tab you just left (Insights, Tables, Outlets load data) then writes
+   into a detached element instead of over the tab you opened, old click handlers go with it, and a tab that fails
+   shows the error with Try again instead of a blank page. */
 function renderView() {
-  const v = $('#view');
-  v.onclick = null; v.onchange = null; v.oninput = null; // the ops views attach their own handlers
-  if (view === 'orders') renderOrders(v);
-  else if (view === 'items') renderItems();
-  else if (view === 'categories') renderCategories();
-  else if (view === 'insights') renderInsights(v);
-  else if (view === 'tables') renderTables(v);
-  else if (view === 'outlets' && showOutlets()) getSupabase().then((sb) => renderOutlets(v, { sb, slug, outlets, toast, reload: () => location.reload() }));
-  else renderBranding();
+  const old = $('#view');
+  if (!old) return;
+  const v = old.cloneNode(false);
+  old.replaceWith(v);
+  const seq = ++viewSeq;
+  try { sessionStorage.setItem('qrdash:view', view); } catch { /* private mode */ }
+  $$('.tabs .tab').forEach((x) => x.setAttribute('aria-selected', x.dataset.view === view));
+  const fail = (err) => {
+    if (seq !== viewSeq || !v.isConnected) return;
+    console.error(err);
+    v.innerHTML = `<div class="panel"><p class="error">This tab couldn't load: ${esc(err?.message || err)}</p><button class="btn sm" data-retry>Try again</button></div>`;
+    $('[data-retry]', v).onclick = renderView;
+  };
+  try {
+    const r = view === 'orders' ? renderOrders(v)
+      : view === 'items' ? renderItems()
+      : view === 'categories' ? renderCategories()
+      : view === 'insights' ? renderInsights(v)
+      : view === 'tables' ? renderTables(v)
+      : view === 'outlets' && showOutlets() ? getSupabase().then((sb) => (seq === viewSeq ? renderOutlets(v, { sb, slug, outlets, toast, reload: () => location.reload() }) : null))
+      : renderBranding();
+    Promise.resolve(r).catch(fail);
+  } catch (err) { fail(err); }
 }
 
 /* Table ordering on/off. Takes effect immediately: only this one setting is changed in the published menu,

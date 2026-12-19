@@ -89,7 +89,9 @@ export async function startOrders(c) {
   }, 30000);
   ringTimer = setInterval(() => { if (newCount()) ring(); }, 15000); // keep ringing until someone accepts
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { refetchOrders().then(changed); requestWakeLock(); } });
-  document.addEventListener('click', unlockAudio, { once: true });
+  // Any tap or key unlocks sound (browsers block audio until the user interacts). Not once-only: turning sound back on
+  // later, or the phone suspending audio in the background, needs another unlock.
+  ['pointerdown', 'keydown', 'touchend'].forEach((ev) => document.addEventListener(ev, unlockAudio, { passive: true }));
 }
 
 async function refetchOrders() {
@@ -131,25 +133,42 @@ function orderKinds(m, list = []) {
   return ['table', 'room', 'whatsapp'].filter((x) => k.has(x));
 }
 let boardKind = '';
+let doneOpen = false; // Completed today: stays as the owner left it across re-renders
 const kindChips = (kinds, current, counts, attr) => (kinds.length < 2 ? '' : `
     <div class="kind-chips" role="group" aria-label="Show orders from">
       ${[['', 'All'], ...kinds.map((k) => [k, KIND_LABEL[k]])].map(([k, l]) => `<button class="seg${current === k ? ' on' : ''}" ${attr}="${k}" aria-pressed="${current === k}">${l}${counts ? ` <small>${counts[k || 'all'] || 0}</small>` : ''}</button>`).join('')}
     </div>`);
 
 function onPayClaim(o) {
-  ctx.toast(`Order #${o.number}${o.table_no ? ` (${placeLabel(o.table_no)})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI. Check your UPI app, then tap Mark paid.`);
+  const text = `Order #${o.number}${o.table_no ? ` (${placeLabel(o.table_no)})` : ''} says paid ${ctx.fmt(o.subtotal)} by UPI`;
+  ctx.toast(`${text}. Check your UPI app, then tap Mark paid.`);
   ring();
+  popAlert(text, 'Check your UPI app, then tap Mark paid.', `${o.id}-paid`);
+}
+
+/* A pop-up alert while the dashboard is open but not in front (another app, locked phone, another tab).
+   Android Chrome and installed dashboards refuse `new Notification()` (it throws), so it goes through the service
+   worker first, which also lets a server push for the same order replace it instead of stacking a second one. */
+async function popAlert(title, body, tag) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!document.hidden && document.hasFocus()) return; // they're looking at the board already
+  const opts = { body, tag, renotify: true, requireInteraction: true, icon: 'icon-192.png', badge: 'icon-192.png',
+    vibrate: [220, 120, 220, 120, 420], timestamp: Date.now(), data: { url: '/admin/' } };
+  try {
+    const reg = 'serviceWorker' in navigator && (await navigator.serviceWorker.getRegistration('./') || await swReg());
+    if (reg) {
+      const same = await reg.getNotifications?.({ tag }) || [];
+      if (same.length) return; // the server push for this order already popped up
+      return await reg.showNotification(title, opts);
+    }
+  } catch { /* fall through to the page notification */ }
+  try { new Notification(title, opts); } catch { /* this browser only allows service-worker notifications */ }
 }
 
 function onNewOrder(o) {
   ring();
-  if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
-    try {
-      new Notification(`New order #${o.number}${o.table_no ? ` · ${placeLabel(o.table_no)}` : ''}`, {
-        body: `${o.guest_name ? `${o.guest_name}: ` : ''}${itemsText(o)} · ${ctx.fmt(o.subtotal)}`, tag: o.id, requireInteraction: true,
-      });
-    } catch { /* some browsers only allow notifications from a service worker */ }
-  }
+  popAlert(`New order #${o.number}${o.table_no ? ` · ${placeLabel(o.table_no)}` : ''}`,
+    `${o.guest_name ? `${o.guest_name}: ` : ''}${itemsText(o)} · ${ctx.fmt(o.subtotal)}`, o.id);
   ctx.toast(`New order #${o.number}${o.table_no ? ` from ${placeLabel(o.table_no)}` : ''}`);
   if (pref.get('autoprint') === 'on') printKot(o);
 }
@@ -157,9 +176,7 @@ function onNewOrder(o) {
 function onNewRequest(r) {
   ring();
   const text = `${placeLabel(r.table_no)}: ${SVC_LABEL[r.kind] || r.kind}`;
-  if ('Notification' in window && Notification.permission === 'granted' && (document.hidden || !document.hasFocus())) {
-    try { new Notification(text, { body: ctx.menu().name, tag: r.id, requireInteraction: true }); } catch { /* service-worker-only browsers */ }
-  }
+  popAlert(text, ctx.menu().name, r.id);
   ctx.toast(text);
 }
 
@@ -174,11 +191,15 @@ async function closeRequest(id) {
 /* Sound: browsers only allow audio after a tap, so the first click on the page unlocks it. */
 function unlockAudio() {
   if (pref.get('sound') === 'off') return;
-  try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch { /* no audio */ }
+  try {
+    audio ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume();
+  } catch { /* no audio */ }
 }
 function ring() {
   if (pref.get('sound') === 'off' || !audio) return;
-  const t0 = audio.currentTime;
+  if (audio.state === 'suspended') audio.resume().catch(() => {}); // phones suspend audio when the screen sleeps
+  const t0 = audio.currentTime + 0.03;
   [0, 0.22, 0.44].forEach((dt, i) => {
     const osc = audio.createOscillator();
     const gain = audio.createGain();
@@ -515,10 +536,12 @@ export function renderOrders(el) {
           ${col(s).map(orderCard).join('') || '<p class="empty-note">Nothing here.</p>'}
         </section>`).join('')}
     </div>
-    <details class="done-today"><summary>Completed today (${done.length})</summary>
+    <details class="done-today"${doneOpen || done.some((o) => o.pay === 'upi_claimed') ? ' open' : ''}><summary>Completed today (${done.length})${done.some((o) => o.pay === 'upi_claimed') ? ` · <b class="warn">${done.filter((o) => o.pay === 'upi_claimed').length} say paid by UPI: check</b>` : ''}</summary>
       ${done.map(orderCard).join('') || '<p class="empty-note">No completed orders yet today.</p>'}
     </details>`;
 
+  // The board re-renders on every new order; keep Completed today open or closed as the owner left it.
+  $('.done-today', el)?.addEventListener('toggle', (e) => { doneOpen = e.target.open; });
   $('#ord-enabled', el).onchange = (e) => ctx.setOrdering(e.target.checked);
   el.querySelectorAll('[data-bkind]').forEach((b) => { b.onclick = () => { boardKind = b.dataset.bkind; renderOrders(el); }; });
   $('#wa-enabled', el).onchange = async (e) => {
@@ -572,6 +595,7 @@ export function renderOrders(el) {
   $('#push-on', el)?.addEventListener('click', async (e) => { e.target.disabled = true; await turnOnPush(); renderOrders(el); });
   $('#push-off', el)?.addEventListener('click', async () => { await turnOffPush(); renderOrders(el); });
   $('#push-test', el)?.addEventListener('click', testPush);
+  $('#push-android', el)?.addEventListener('click', () => ctx.toast('Android decides whether alerts pop up. Open Settings → Apps → NomNom (or Chrome) → Notifications, open the order alerts category and turn on “Pop on screen” and sound. Then tap Send test.'));
   $('#push-ios', el)?.addEventListener('click', () => ctx.toast('On iPhone or iPad: tap Share, then “Add to Home Screen”. Open NomNom from the Home Screen and turn on alerts there.'));
   $('#ord-notif', el)?.addEventListener('click', async () => { await Notification.requestPermission(); renderOrders(el); });
   $('#ord-awake', el)?.addEventListener('click', async () => {
@@ -601,6 +625,7 @@ export function renderOrders(el) {
    Home Screen and opened from there (Apple's rule). The send-push Supabase function delivers them. */
 let pushState = 'unknown'; // unknown | unsupported | ios-install | off | on | denied
 const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = () => /Android/i.test(navigator.userAgent);
 const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const b64ToBytes = (b) => Uint8Array.from(atob(b.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b.length + 3) % 4)), (c) => c.charCodeAt(0));
 
@@ -620,7 +645,7 @@ export async function checkPush() {
 }
 function pushButton() {
   return {
-    on: '<button class="btn ghost sm" id="push-test">Alerts on · send test</button><button class="btn ghost sm" id="push-off">Turn off</button>',
+    on: `<button class="btn ghost sm" id="push-test">Alerts on · send test</button><button class="btn ghost sm" id="push-off">Turn off</button>${isAndroid() ? '<button class="btn ghost sm" id="push-android">Only hear a sound?</button>' : ''}`,
     off: '<button class="btn sm" id="push-on">Turn on alerts on this device</button>',
     'ios-install': '<button class="btn ghost sm" id="push-ios">Get alerts on this iPhone/iPad</button>',
     denied: '<span class="hint">Alerts are blocked in this browser’s settings</span>',
@@ -775,21 +800,25 @@ export async function renderInsights(el) {
       <span class="spacer"></span><button class="btn ghost sm" id="ins-export">Export (CSV)</button>
     </div>
     <div id="ins-body"><p class="empty-note">Loading…</p></div>`;
+  const tok = (el.__load = (el.__load || 0) + 1); // a newer range or filter click wins over a slower older load
+  const stale = () => el.__load !== tok;
   $$('[data-range]', el).forEach((b) => { b.onclick = () => { range = b.dataset.range; renderInsights(el); }; });
   let res;
-  try { res = await fetchRange(range); } catch (e) { $('#ins-body', el).innerHTML = `<p class="error">Couldn't load orders: ${esc(e.message)}</p>`; return; }
+  try { res = await fetchRange(range); } catch (e) { if (!stale()) $('#ins-body', el).innerHTML = `<p class="error">Couldn't load orders: ${esc(e.message)}</p>`; return; }
+  if (stale()) return;
   const m = ctx.menu();
   const kinds = orderKinds(m, res.list);
   if (insKind && !kinds.includes(insKind)) insKind = '';
   const counts = { all: res.list.length, ...Object.fromEntries(kinds.map((k) => [k, res.list.filter((o) => kindOf(o) === k).length])) };
   const shown = { ...res, list: insKind ? res.list.filter((o) => kindOf(o) === insKind) : res.list };
-  const visits = await visitCounts(res.from, res.to);
+  const visits = await visitCounts(res.from, res.to).catch(() => null);
+  if (stale()) return;
   $('#ins-export', el).onclick = () => downloadCsv(shown.list, `${ctx.slug}-orders-${range}${insKind ? `-${insKind}` : ''}.csv`);
   $('#ins-body', el).innerHTML = kindChips(kinds, insKind, counts, 'data-ikind') + visitsHtml(visits, shown.list) + insightsHtml(shown) + orderListHtml(shown.list);
   el.querySelectorAll('[data-ikind]').forEach((b) => { b.onclick = () => { insKind = b.dataset.ikind; renderInsights(el); }; });
   bindTooltips($('#ins-body', el));
   $('#ol-more', el)?.addEventListener('click', () => {
-    $('#ol-list', el).innerHTML = [...res.list].reverse().map(orderRow).join('');
+    $('#ol-list', el).innerHTML = [...shown.list].reverse().map(orderRow).join(''); // same filter as the first rows
     $('#ol-more', el).remove();
   });
 }

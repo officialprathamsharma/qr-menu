@@ -67,6 +67,7 @@ export async function renderPipeline(c, el) {
     ctx.sb.from('pipeline').select('*').order('created_at'),
     ctx.sb.rpc('admin_partners'),
   ]);
+  if (view !== el) return; // another tab (or a newer open of this one) took over while this loaded
   if (error) {
     view.innerHTML = `<div class="panel"><h3>Pipeline isn't set up yet</h3><p>Run <code>supabase/pipeline.sql</code> once in Supabase → SQL Editor, then open this tab again.</p><p class="error">${esc(error.message)}</p></div>`;
     return;
@@ -74,12 +75,19 @@ export async function renderPipeline(c, el) {
   leads = data || [];
   partners = ps || [];
   await syncPartners();
+  if (view !== el) return;
   draw();
 }
 
 /* Every restaurant already on NomNom gets a row, so the pipeline is the full picture. */
-async function syncPartners() {
-  const have = new Set(leads.map((l) => l.slug).filter(Boolean));
+let syncing = null; // one sync at a time: opening the tab twice quickly must not insert the same restaurants twice
+function syncPartners() {
+  syncing ||= doSync().finally(() => { syncing = null; });
+  return syncing;
+}
+async function doSync() {
+  const { data: fresh } = await ctx.sb.from('pipeline').select('slug').not('slug', 'is', null);
+  const have = new Set([...leads.map((l) => l.slug), ...(fresh || []).map((l) => l.slug)].filter(Boolean));
   const missing = partners.filter((p) => !have.has(p.slug));
   if (!missing.length) return;
   const rows = missing.map((p) => ({
