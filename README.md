@@ -70,6 +70,8 @@ A desktop browser shows the "scan with your phone" screen; click **Preview on th
   video items' share of sales and how much more a video item sells than a photo-only item; revenue by day or hour,
   busiest hours, top items, revenue by category, busiest tables, items nobody ordered, and the full order history
   with CSV export. Ranges: today, yesterday, 7, 30 and 90 days.
+- **Bills tab**: GST bills for tables, rooms and takeaway, A4 or 80 mm slip, monthly CSV for the accountant.
+- **Staff tab**: logins that see only what the owner ticks (orders, sold out, items, bills, insights, settings).
 - **Tables & QR tab**: table numbers ("12", "1-12" or "1-8, Patio 1"), printable A4 table cards and a PNG per
   table. With guest Wi-Fi details, each card gets a second code that joins the Wi-Fi when scanned with the camera,
   and the menu shows a Wi-Fi button with copyable details.
@@ -146,6 +148,8 @@ data/arabico.json          Arabico's menu (pilot restaurant)
 data/demo.json             Little Bean Café: the demo store and the "Start from sample" menu
 admin/importer.js          CSV / Excel / link import
 admin/ops.js               Orders (live), Insights, Tables & QR
+admin/bills.js, gst.js     Bills tab and its GST maths
+admin/staff.js             Staff logins and what each can do
 admin/media.js             photo copies + in-browser video compression
 supabase/orders.sql        orders table, place_order(), realtime
 supabase/functions/        import-menu Edge Function (Zomato / EazyDiner / Dineout)

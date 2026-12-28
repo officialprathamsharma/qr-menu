@@ -45,8 +45,9 @@ const extrasText = (i) => (i.extras?.length ? i.extras.map((e) => e.name).join('
 const itemText = (i) => `${i.qty} × ${i.name}${i.extras?.length ? ` + ${extrasText(i)}` : ''}`;
 const itemsText = (o) => o.items.map(itemText).join(', ');
 const isWa = (o) => o.source === 'whatsapp';
-const placeText = (o) => (isWa(o) ? 'WhatsApp delivery' : o.table_no ? placeLabel(o.table_no) : '');
-const sourceText = (o) => ({ whatsapp: 'WhatsApp', room: 'Room', table: 'Table' })[kindOf(o)];
+const placeText = (o) => (isWa(o) ? 'WhatsApp delivery' : o.table_no ? placeLabel(o.table_no) : 'Takeaway');
+const isTakeaway = (o) => kindOf(o) === 'takeaway'; // sent from the main QR without a table or room number
+const sourceText = (o) => ({ whatsapp: 'WhatsApp', room: 'Room', table: 'Table', takeaway: 'Takeaway' })[kindOf(o)];
 const PAY_METHOD = { upi: 'Paying by UPI: check WhatsApp for the screenshot', cod: 'Pay on delivery' };
 
 /* ==========================================================
@@ -54,7 +55,7 @@ const PAY_METHOD = { upi: 'Paying by UPI: check WhatsApp for the screenshot', co
    ========================================================== */
 export async function startOrders(c) {
   ctx = c;
-  if (ctx.mode !== 'live' || channel) return;
+  if (ctx.mode !== 'live' || channel || !ctx.can('orders')) return; // no access to orders: no board, no alerts
   await refetchOrders();
   checkPush().then(changed);
   live = 'connecting';
@@ -123,14 +124,14 @@ function changed() {
 // "7" reads "Table 7"; "room111" or "Room 104" keeps its own name.
 const placeLabel = (t) => venuePlace(t, ctx.menu());
 const kindOf = (o) => orderKind(o, ctx.menu());
-const KIND_LABEL = { table: 'Restaurant', room: 'Rooms', whatsapp: 'WhatsApp' };
-// Which kinds of order this place can get, for the Restaurant / Rooms / WhatsApp filter.
+const KIND_LABEL = { table: 'Restaurant', room: 'Rooms', takeaway: 'Takeaway', whatsapp: 'WhatsApp' };
+// Which kinds of order this place can get, for the Restaurant / Rooms / Takeaway / WhatsApp filter.
 function orderKinds(m, list = []) {
   const k = new Set(list.map(kindOf));
   if (hasTables(m) && m.ordering?.enabled) k.add('table');
   if (hasRooms(m) && m.ordering?.enabled) k.add('room');
   if (m.whatsappOrdering?.enabled) k.add('whatsapp');
-  return ['table', 'room', 'whatsapp'].filter((x) => k.has(x));
+  return ['table', 'room', 'takeaway', 'whatsapp'].filter((x) => k.has(x));
 }
 let boardKind = '';
 let doneOpen = false; // Completed today: stays as the owner left it across re-renders
@@ -430,8 +431,8 @@ function waPanel(m) {
       <div class="row2">
         <label class="field">WhatsApp number for orders <small>with country code, e.g. 91 98765 43210</small>
           <input class="input" id="wa-phone" type="tel" inputmode="tel" value="${esc(w.phone || '')}" autocomplete="off" placeholder="91 98765 43210"></label>
-        <label class="field">UPI ID <small>guests get a QR with the order amount filled in</small>
-          <input class="input" id="wa-upi" value="${esc(w.upi || '')}" autocomplete="off" spellcheck="false" placeholder="yourcafe@okhdfcbank"></label>
+        <label class="field">UPI ID <small>${ctx.isOwner() ? 'guests get a QR with the order amount filled in' : 'only the owner can change this'}</small>
+          <input class="input" id="wa-upi" ${ctx.isOwner() ? '' : 'disabled'} value="${esc(w.upi || '')}" autocomplete="off" spellcheck="false" placeholder="yourcafe@okhdfcbank"></label>
       </div>
       <div class="row2">
         <label class="field">Note for guests <small>optional, shown at checkout</small>
@@ -439,8 +440,8 @@ function waPanel(m) {
         <div class="field">Payment QR image <small>optional, e.g. your shop's printed QR</small>
           <div class="wa-qr-row">
             ${w.qr ? `<img class="wa-qr-img" src="${esc(w.qr)}" alt="Payment QR">` : ''}
-            <label class="btn ghost sm">${w.qr ? 'Replace' : 'Upload'}<input type="file" id="wa-qr" accept="image/*" class="sr-only"></label>
-            ${w.qr ? '<button class="btn ghost sm" id="wa-qr-rm">Remove</button>' : ''}
+            ${ctx.isOwner() ? `<label class="btn ghost sm">${w.qr ? 'Replace' : 'Upload'}<input type="file" id="wa-qr" accept="image/*" class="sr-only"></label>` : w.qr ? '' : '<span class="hint">None</span>'}
+            ${w.qr && ctx.isOwner() ? '<button class="btn ghost sm" id="wa-qr-rm">Remove</button>' : ''}
           </div></div>
       </div>
       <p class="error" id="wa-err" role="alert"></p>
@@ -458,7 +459,7 @@ function wireWaPanel(el, m) {
   const bind = (id, key) => $(id, el).addEventListener('input', (e) => { w[key] = e.target.value.trim(); check(); ctx.setDirty(true); });
   bind('#wa-phone', 'phone'); bind('#wa-upi', 'upi'); bind('#wa-note', 'note');
   check();
-  $('#wa-qr', el).onchange = async (e) => {
+  if ($('#wa-qr', el)) $('#wa-qr', el).onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     if (file.size > 5e6) { ctx.toast('That image is over 5 MB. Use a smaller screenshot of the QR.', true); return; }
@@ -494,14 +495,15 @@ export function renderOrders(el) {
   const done = list.filter((o) => ['served', 'cancelled'].includes(o.status) && new Date(o.created_at) >= startOfDayIST());
   const unpunched = list.filter((o) => o.status !== 'cancelled' && !o.punched).length;
   const notif = 'Notification' in window ? Notification.permission : 'unsupported';
+  const manage = ctx.can('settings'); // staff who only handle orders don't see the switches and set-up panels
   el.innerHTML = `
     <div class="orders-bar">
-      <label class="switch-row"><input type="checkbox" id="ord-enabled" ${m.ordering?.enabled ? 'checked' : ''}>
+      ${manage ? `<label class="switch-row"><input type="checkbox" id="ord-enabled" ${m.ordering?.enabled ? 'checked' : ''}>
         <span><b>${orderingWord} ${m.ordering?.enabled ? 'on' : 'off'}</b> <small>${m.ordering?.enabled ? `guests can order ${orderingWhere}` : 'guests can only view the menu'}</small></span></label>
       <label class="switch-row"><input type="checkbox" id="svc-enabled" ${serviceEnabled(m) ? 'checked' : ''}>
         <span><b>${vt === 'hotel' ? 'Room service calls' : 'Table service'} ${serviceEnabled(m) ? 'on' : 'off'}</b> <small>${vt === 'hotel' ? 'call staff, housekeeping' : 'call waiter, bill, water'}</small></span></label>
       <label class="switch-row"><input type="checkbox" id="wa-enabled" ${m.whatsappOrdering?.enabled ? 'checked' : ''}>
-        <span><b>WhatsApp ordering ${m.whatsappOrdering?.enabled ? 'on' : 'off'}</b> <small>delivery and takeaway orders by WhatsApp</small></span></label>
+        <span><b>WhatsApp ordering ${m.whatsappOrdering?.enabled ? 'on' : 'off'}</b> <small>delivery and takeaway orders by WhatsApp</small></span></label>` : `<span class="hint">${m.ordering?.enabled ? 'Guests can order now' : 'Guests can only view the menu now'}</span>`}
       <span class="live-dot ${live}">${{ live: 'Live', connecting: 'Connecting…', error: 'Reconnecting…', off: 'Off' }[live]}</span>
     </div>
     <div class="device-bar" role="group" aria-label="This device"><span class="db-label">This device</span>
@@ -520,15 +522,15 @@ export function renderOrders(el) {
         <li>Sign in, open Orders, and keep that window open. Each new order now prints by itself.</li>
       </ol>
       <p class="hint">Android tablets and iPads always show the print dialog.</p></details>` : ''}
-    ${noticePanel(m)}
-    ${m.ordering?.enabled || m.payments?.upi ? payPanel(m) : ''}
-    ${m.whatsappOrdering?.enabled ? waPanel(m) : ''}
+    ${manage ? noticePanel(m) : ''}
+    ${ctx.isOwner() && (m.ordering?.enabled || m.payments?.upi) ? payPanel(m) : ''}
+    ${manage && m.whatsappOrdering?.enabled ? waPanel(m) : ''}
     ${unpunched ? `<p class="banner punch-note"><strong>${unpunched} order${unpunched === 1 ? '' : 's'} not yet entered in your POS.</strong> Tick "Entered in POS" after punching each one in Petpooja.</p>` : ''}
     ${kindChips(kinds, boardKind, counts, 'data-bkind')}
     ${requests.size ? `<section class="svc-lane"><h3>${vt === 'hotel' ? 'Rooms' : vt === 'hotel_restaurant' ? 'Tables and rooms' : 'Tables'} asking for you <small>${requests.size}</small></h3>
       ${[...requests.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map((r) => `
         <div class="svc-req" data-req="${esc(r.id)}"><b>${esc(placeLabel(r.table_no))}</b><span>${esc(SVC_LABEL[r.kind] || r.kind)}</span>
-          <span class="when">${esc(ago(r.created_at))}</span><button class="btn sm" data-req-done>Done</button></div>`).join('')}
+          <span class="when">${esc(ago(r.created_at))}</span>${r.kind === 'bill' && ctx.openBill ? '<button class="btn ghost sm" data-req-bill>Make bill</button>' : ''}<button class="btn sm" data-req-done>Done</button></div>`).join('')}
     </section>` : ''}
     <div class="board">
       ${[['new', 'New'], ['accepted', 'Preparing'], ['ready', 'Ready to serve']].map(([s, l]) => `
@@ -542,9 +544,9 @@ export function renderOrders(el) {
 
   // The board re-renders on every new order; keep Completed today open or closed as the owner left it.
   $('.done-today', el)?.addEventListener('toggle', (e) => { doneOpen = e.target.open; });
-  $('#ord-enabled', el).onchange = (e) => ctx.setOrdering(e.target.checked);
+  $('#ord-enabled', el)?.addEventListener('change', (e) => ctx.setOrdering(e.target.checked));
   el.querySelectorAll('[data-bkind]').forEach((b) => { b.onclick = () => { boardKind = b.dataset.bkind; renderOrders(el); }; });
-  $('#wa-enabled', el).onchange = async (e) => {
+  if (manage) $('#wa-enabled', el).onchange = async (e) => {
     const on = e.target.checked;
     const w = m.whatsappOrdering || {};
     try {
@@ -559,7 +561,7 @@ export function renderOrders(el) {
     renderOrders(el);
     if (on) el.querySelector('#wa-phone')?.focus();
   };
-  $('#svc-enabled', el).onchange = async (e) => {
+  if (manage) $('#svc-enabled', el).onchange = async (e) => {
     const on = e.target.checked;
     try {
       if (await ctx.publishPart('service', { ...(m.service || {}), enabled: on }, 'table service')) ctx.toast(on ? 'Table service is on: guests at a table can call staff.' : 'Table service is off.');
@@ -583,9 +585,9 @@ export function renderOrders(el) {
     ctx.toast(on ? 'New orders now print on this device. See the setup steps for printing with no dialog.' : 'Auto-print is off.');
     renderOrders(el);
   };
-  if (m.whatsappOrdering?.enabled) wireWaPanel(el, m);
-  if (m.ordering?.enabled || m.payments?.upi) wirePayPanel(el, m);
-  wireNoticePanel(el, m);
+  if (manage && m.whatsappOrdering?.enabled) wireWaPanel(el, m);
+  if (ctx.isOwner() && (m.ordering?.enabled || m.payments?.upi)) wirePayPanel(el, m);
+  if (manage) wireNoticePanel(el, m);
   $('#ord-sound', el).onclick = () => {
     pref.set('sound', pref.get('sound') === 'off' ? 'on' : 'off');
     unlockAudio();
@@ -612,6 +614,10 @@ export function renderOrders(el) {
     if (pp) return setPay(pp.closest('[data-order]').dataset.order, pp.dataset.pay || null);
     const d = e.target.closest('[data-req-done]');
     if (d) return closeRequest(d.closest('[data-req]').dataset.req);
+    const rb = e.target.closest('[data-req-bill]');
+    if (rb) { const q = requests.get(rb.closest('[data-req]').dataset.req); return ctx.openBill({ place: q.table_no }); }
+    const mb = e.target.closest('[data-bill]');
+    if (mb) return ctx.openBill({ orderId: mb.closest('[data-order]').dataset.order });
     const p = e.target.closest('[data-print]');
     if (p) return printKot(orders.get(p.closest('[data-order]').dataset.order));
   };
@@ -697,7 +703,7 @@ const guestLine = (o) => (o.guest_name || o.guest_phone
   : '');
 
 function orderCard(o) {
-  const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', isWa(o) ? 'Ready to send' : 'Mark ready', '']], ready: [['served', isWa(o) ? 'Delivered' : 'Served', '']] }[o.status] || [];
+  const next = { new: [['accepted', 'Accept', '']], accepted: [['ready', isWa(o) ? 'Ready to send' : 'Mark ready', '']], ready: [['served', isWa(o) ? 'Delivered' : isTakeaway(o) ? 'Collected' : 'Served', '']] }[o.status] || [];
   return `
     <article class="order-card st-${o.status}${o.pay ? ` pay-${o.pay}` : ''}" data-order="${esc(o.id)}">
       <header><b>#${esc(o.number)}</b>${placeText(o) ? `<span class="tbl${isWa(o) ? ' wa' : ''}">${esc(placeText(o))}</span>` : ''}
@@ -710,8 +716,9 @@ function orderCard(o) {
       ${o.status !== 'cancelled' && o.pay ? `<div class="pay-row">${payTag(o)}${o.pay === 'paid' ? '<button class="icon-txt" data-pay="upi_claimed">Undo</button>' : `<button class="btn sm ok" data-pay="paid">Mark paid</button>`}</div>` : ''}
       <footer>
         <span class="total">${esc(ctx.fmt(o.subtotal))}</span>
-        ${o.status === 'cancelled' ? '<span class="tag">Cancelled</span>' : o.status === 'served' ? `<span class="tag">${isWa(o) ? 'Delivered' : 'Served'}</span>` : ''}
+        ${o.status === 'cancelled' ? '<span class="tag">Cancelled</span>' : o.status === 'served' ? `<span class="tag">${isWa(o) ? 'Delivered' : isTakeaway(o) ? 'Collected' : 'Served'}</span>` : ''}
         <span class="spacer"></span>
+        ${o.status !== 'cancelled' && ctx.openBill ? (o.bill_id ? '<span class="tag">Billed</span>' : '<button class="icon-txt" data-bill>Bill</button>') : ''}
         <button class="icon-txt" data-print>Print</button>
         ${['new', 'accepted'].includes(o.status) ? '<button class="icon-txt danger" data-status="cancelled">Cancel</button>' : ''}
         ${next.map(([s, l]) => `<button class="btn sm" data-status="${s}">${l}</button>`).join('')}
@@ -850,7 +857,7 @@ function orderRow(o) {
     <article class="ol-row st-${esc(o.status)}">
       <div class="ol-top"><b>#${esc(o.number)}</b><span class="ol-when">${esc(when)}</span>
         ${placeText(o) ? `<span class="tbl${isWa(o) ? ' wa' : ''}">${esc(placeText(o))}</span>` : ''}
-        <span class="spacer"></span><span class="ol-st">${esc(o.status === 'served' && isWa(o) ? 'Delivered' : ST_LABEL[o.status] || o.status)}</span>
+        <span class="spacer"></span><span class="ol-st">${esc(o.status === 'served' && isWa(o) ? 'Delivered' : o.status === 'served' && isTakeaway(o) ? 'Collected' : ST_LABEL[o.status] || o.status)}</span>
         <b class="ol-total">${esc(ctx.fmt(o.subtotal))}</b></div>
       ${o.guest_name || o.guest_phone ? `<p class="ol-guest">${esc(o.guest_name || 'Guest')}${o.guest_phone ? ` · <a href="tel:+91${esc(o.guest_phone)}">${esc(phoneText(o.guest_phone))}</a>` : ''}</p>` : ''}
       ${o.address ? `<p class="ol-guest"><b>Deliver to:</b> ${esc(o.address)}</p>` : ''}
@@ -864,7 +871,7 @@ function orderListHtml(list) {
   return `
     <section class="panel ins-orders">
       <h3>All orders <small>${list.length}</small></h3>
-      <p class="hint">Every order in this period (table, room and WhatsApp) with the guest's name, phone and items. Orders are kept for good: pick All time to see them all, or Export (CSV) for a spreadsheet.</p>
+      <p class="hint">Every order in this period (table, room, takeaway and WhatsApp) with the guest's name, phone and items. Orders are kept for good: pick All time to see them all, or Export (CSV) for a spreadsheet.</p>
       <div id="ol-list">${newest.slice(0, OL_FIRST).map(orderRow).join('')}</div>
       ${list.length > OL_FIRST ? `<button class="btn ghost sm" id="ol-more">Show all ${list.length} orders</button>` : ''}
     </section>`;

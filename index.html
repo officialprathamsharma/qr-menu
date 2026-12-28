@@ -82,11 +82,43 @@
     .splash-logo .sl-bot { background-position: 0 100%; animation: chew-bot .5s ease-in-out .2s 3; }
     @keyframes chew-top { 50% { transform: translateY(9%); } }
     @keyframes chew-bot { 50% { transform: translateY(-9%); } }
-    @media (prefers-reduced-motion: reduce) { .splash-logo span, .splash-by { animation: none; } .splash, .splash-inner { transition: opacity .3s; } }
+    /* Restaurant × NomNom: the restaurant's logo slides in beside NomNom's (dashboard → Branding → Opening animation). */
+    .splash-pair { display: flex; align-items: center; justify-content: center; }
+    .splash-brand, .splash-x { display: none; }
+    .splash.brand .splash-pair { gap: clamp(12px, 4vw, 22px); }
+    .splash.brand .splash-logo { width: min(36vw, 190px); animation: pair-r .6s cubic-bezier(.16,1,.3,1) both; }
+    .splash.brand .splash-brand { display: block; width: min(30vw, 150px); height: min(30vw, 150px); object-fit: contain; border-radius: 22%; animation: pair-l .6s cubic-bezier(.16,1,.3,1) both; }
+    .splash.brand .splash-x { display: block; font: 500 clamp(24px, 7vw, 34px)/1 'Figtree', system-ui, sans-serif; color: #b09a86; animation: by-in .45s ease .2s both; }
+    .splash.brand .splash-by { display: none; }
+    @keyframes pair-l { from { opacity: 0; transform: translateX(28px) scale(.8); } }
+    @keyframes pair-r { from { transform: translateX(-28px) scale(1.12); } }
+    @media (prefers-reduced-motion: reduce) { .splash-logo span, .splash-by, .splash.brand .splash-logo, .splash.brand .splash-brand, .splash.brand .splash-x { animation: none; } .splash, .splash-inner { transition: opacity .3s; } }
   </style>
 </head>
 <body>
-  <div id="splash" class="splash" role="img" aria-label="Menu powered by NomNom"><!-- <span class="splash-curtain sc-l"></span><span class="splash-curtain sc-r"></span> --><div class="splash-inner"><p class="splash-by">menu powered by</p><div class="splash-logo"><span class="sl-top"></span><span class="sl-bot"></span></div></div></div>
+  <div id="splash" class="splash" role="img" aria-label="Menu powered by NomNom"><!-- <span class="splash-curtain sc-l"></span><span class="splash-curtain sc-r"></span> --><div class="splash-inner"><p class="splash-by">menu powered by</p><div class="splash-pair"><img class="splash-brand" alt=""><span class="splash-x">×</span><div class="splash-logo"><span class="sl-top"></span><span class="sl-bot"></span></div></div></div></div>
+  <script>
+    // Shows (or, with no address, takes away) the restaurant's logo on the splash. Remembered from the last visit.
+    window.nnSplashBrand = function (src, name) {
+      var el = document.getElementById('splash'); if (!el) return;
+      var img = el.querySelector('.splash-brand');
+      if (!src) { el.classList.remove('brand'); el.setAttribute('aria-label', 'Menu powered by NomNom'); return; }
+      img.onerror = function () { window.nnSplashBrand(''); };
+      if (img.getAttribute('src') !== src) img.src = src;
+      el.classList.add('brand');
+      if (name) el.setAttribute('aria-label', name + ' × NomNom');
+    };
+    (function () {
+      try {
+        var r = (new URLSearchParams(location.search).get('r') || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+        var src = r && localStorage.getItem('splash:' + r);
+        if (!src || src.indexOf('https:') !== 0) return;
+        var im = new Image(); // shown only once it has loaded, so there's never an empty box
+        im.onload = function () { if (!window.nnSplashOff) window.nnSplashBrand(src); };
+        im.src = src;
+      } catch (e) { /* private mode */ }
+    })();
+  </script>
   <div id="app"></div>
   <script type="module" src="assets/js/app.js"></script>
 </body>

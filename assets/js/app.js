@@ -152,6 +152,26 @@ function setBarColour(c) {
 }
 
 /* ---------- Boot ---------- */
+/* "Brand × NomNom" opening (dashboard → Branding → Opening animation): the restaurant's logo joins NomNom's on the
+   splash. index.html shows it at once on a repeat visit (the logo's address is remembered on the phone); on a first
+   visit it slides in as soon as the menu and the logo have loaded. A missing or slow logo leaves the usual splash. */
+const splashKey = `splash:${slug}`;
+let splashBrandAt = 0; // when the brand's logo appeared, so the splash never leaves the moment it does
+async function brandSplash() {
+  const el = document.getElementById('splash');
+  const logo = data.splashBrand && /^(https:|blob:)/.test(data.logo || '') ? data.logo : '';
+  try { if (logo.startsWith('https:')) localStorage.setItem(splashKey, logo); else localStorage.removeItem(splashKey); } catch { /* private mode */ }
+  if (!el || el.dataset.leaving) return;
+  if (!logo) { window.nnSplashOff = true; window.nnSplashBrand?.(''); return; }
+  const img = new Image();
+  img.src = logo;
+  const ready = await Promise.race([img.decode().then(() => true, () => false), new Promise((r) => { setTimeout(() => r(false), Math.max(900, 2300 - performance.now())); })]);
+  if (!ready) { window.nnSplashBrand?.(''); return; }
+  const was = el.classList.contains('brand');
+  window.nnSplashBrand?.(logo, data.name);
+  if (!was) splashBrandAt = performance.now();
+}
+
 // The NomNom splash (in index.html) stays up for at least 2.5 s from page start (the logo chews three times, then
 // rests), then the logo shrinks away and the cream splash fades out to reveal the menu (~1 s).
 const SPLASH_MIN = prefersReduced ? 700 : 2500;
@@ -163,7 +183,7 @@ function hideSplash() {
     el.classList.add('out');
     if (pendingBarColour) setBarColour(pendingBarColour);
     setTimeout(() => el.remove(), prefersReduced ? 400 : 1200);
-  }, Math.max(0, SPLASH_MIN - performance.now()));
+  }, Math.max(0, SPLASH_MIN - performance.now(), splashBrandAt ? splashBrandAt + (prefersReduced ? 700 : 1500) - performance.now() : 0));
 }
 
 // A touch screen is never "desktop": tablets on the table show the menu itself, not the scan-with-your-phone page.
@@ -201,8 +221,9 @@ async function init() {
 
   if (isDesktop() && !params.has('preview')) renderGate();
   else { renderMenu(); scheduleNotice(); }
-  hideSplash();
   logVisit();
+  await brandSplash().catch(() => {});
+  hideSplash();
 }
 
 /* Count this visit for the restaurant's scan numbers (needs scans-and-stats.sql). Once per phone per 30 minutes;
@@ -394,6 +415,8 @@ function safeGoogle(v) {
   } catch { return ''; }
 }
 function safeInstagram(v) {
+  const handle = String(v || '').trim().match(/^@?([A-Za-z0-9._]{1,30})$/); // older menus saved just the handle
+  if (handle) return `https://www.instagram.com/${handle[1]}/`;
   try {
     const u = new URL(v);
     const name = u.pathname.split('/').filter(Boolean)[0] || '';
@@ -401,19 +424,17 @@ function safeInstagram(v) {
   } catch { return ''; }
 }
 function socialHtml() {
-  // Without the owner's review link, the Google button opens the café on Google Maps (search by name and
-  // area), where guests can tap "Write a review". Instagram shows once the owner adds their handle.
-  const ownG = safeGoogle(data.links?.google);
-  const place = [data.name, data.tagline].filter(Boolean).join(' ').replace(/[·|•]/g, ' ').replace(/\s+/g, ' ').trim();
-  const g = ownG || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(place)}`;
+  // Each button shows only when the owner has added that link (dashboard → Branding); with neither, no section at all.
+  const g = safeGoogle(data.links?.google);
   const ig = safeInstagram(data.links?.instagram);
+  if (!g && !ig) return '';
   const handle = ig ? `@${ig.split('/')[3]}` : '';
   return `
     <section class="social" aria-labelledby="social-title">
       <h2 id="social-title">Liked what you ate?</h2>
-      <p>Tell people about ${esc(data.name)}, or see what’s new before your next visit.</p>
+      <p>${g && ig ? `Tell people about ${esc(data.name)}, or see what’s new before your next visit.` : g ? `Tell people about ${esc(data.name)}.` : 'See what’s new before your next visit.'}</p>
       <div class="social-actions">
-        ${g ? `<a class="social-btn" href="${esc(g)}" target="_blank" rel="noopener noreferrer"><img src="assets/icons/google-icon.svg" alt="" width="24" height="24"><span><b>Review us on Google</b><small>${ownG ? 'Takes a minute' : 'Find us on Google Maps'}</small></span>${icons.arrow}</a>` : ''}
+        ${g ? `<a class="social-btn" href="${esc(g)}" target="_blank" rel="noopener noreferrer"><img src="assets/icons/google-icon.svg" alt="" width="24" height="24"><span><b>Review us on Google</b><small>Takes a minute</small></span>${icons.arrow}</a>` : ''}
         ${ig ? `<a class="social-btn" href="${esc(ig)}" target="_blank" rel="noopener noreferrer"><img src="assets/icons/instagram-icon.svg" alt="" width="24" height="24"><span><b>Follow on Instagram</b><small>${esc(handle)}</small></span>${icons.arrow}</a>` : ''}
       </div>
     </section>`;
@@ -1370,7 +1391,7 @@ function closeSheet(fromPop = false) {
   setTimeout(stopSheetVideo, 380);
   if (!fromPop && history.state?.sheet) history.back();
   if (sheet.dataset.kind === 'filters') renderFeed(true);
-  if (sheet.dataset.kind === 'cart') { state.orderNote = $('#order-note')?.value ?? state.orderNote; state.orderTable = $('#order-table')?.value ?? state.orderTable; keepGuest(); }
+  if (sheet.dataset.kind === 'cart') { state.orderNote = $('#order-note')?.value ?? state.orderNote; keepPlace(); keepGuest(); }
   clearInterval(statusTimer);
   syncCartBar();
   setTimeout(pickActive, 60);
@@ -1737,10 +1758,17 @@ const ordersToShow = () => myOrders().filter((o) => orderActive(o) || (orderUnpa
 const STATUS = {
   new: ['Sent to the counter', 'Waiting for the team to confirm.'],
   accepted: ['Being prepared', 'The kitchen has your order.'],
-  ready: ['Ready', 'Your order is on its way to your table.'],
+  ready: ['Ready', 'Your order is on its way to you.'],
   served: ['Served', 'Enjoy! Order again any time.'],
   cancelled: ['Cancelled', 'Please speak to our staff.'],
 };
+
+// An order without a table or room (takeaway, counter): the guest collects it.
+const TAKEAWAY_STATUS = {
+  ready: ['Ready to collect', 'Please collect your order at the counter.'],
+  served: ['Collected', 'Enjoy! Order again any time.'],
+};
+const statusOf = (o) => (!o.table && !tableNo && TAKEAWAY_STATUS[o.status]) || STATUS[o.status] || STATUS.new;
 
 function syncCartBar() {
   const bar = $('#cartbar');
@@ -1763,7 +1791,7 @@ function syncCartBar() {
     ? `<span class="cb-count">${n}</span><span class="cb-label">${n === 1 ? 'item' : 'items'} · ${esc(fmtPrice(cartTotal()))}</span><span class="cb-go">View order ${icons.arrow}</span>`
     : open.length > 1
       ? `<span class="cb-label">${open.length} orders · ${esc(open.some(orderUnpaid) ? 'Pay or track' : 'Track')}</span><span class="cb-go">View ${icons.arrow}</span>`
-      : `<span class="cb-label">Order #${esc(last.number)} · ${esc(STATUS[last.status]?.[0] || 'Sent')}</span><span class="cb-go">Track ${icons.arrow}</span>`;
+      : `<span class="cb-label">Order #${esc(last.number)} · ${esc(statusOf(last)[0])}</span><span class="cb-go">Track ${icons.arrow}</span>`;
 }
 
 function cartHtml() {
@@ -1788,24 +1816,33 @@ function cartHtml() {
     </div>`;
 }
 
-/* Main QR (no table on it): ask where to bring the order. A hotel asks for the room, a restaurant for the table,
-   a hotel with a restaurant lets the guest pick. */
+/* Main QR (no table on it): the order can be for takeaway or the counter, so the table or room number is optional and
+   tucked away. It opens by itself at a hotel (rooms only), or when a number was already typed. */
 function placeFieldHtml() {
   const vt = venueType(data);
-  const kind = vt === 'hotel' ? 'room' : vt === 'hotel_restaurant' ? (state.orderPlaceKind || 'table') : 'table';
+  const kind = placeKind();
+  const open = state.placeOpen ?? (vt === 'hotel' || Boolean(state.orderTable));
   return `
-      ${vt === 'hotel_restaurant' ? `<fieldset class="pay-choice place-kind"><legend>Where are you?</legend>
-        <label><input type="radio" name="place-kind" value="table" ${kind === 'table' ? 'checked' : ''}><span>At a table</span></label>
-        <label><input type="radio" name="place-kind" value="room" ${kind === 'room' ? 'checked' : ''}><span>In my room</span></label>
-      </fieldset>` : ''}
-      <label class="cart-field">${kind === 'room' ? 'Room number' : 'Table number'}<input id="order-table" maxlength="7" autocomplete="off" inputmode="${kind === 'room' ? 'numeric' : 'text'}" value="${esc(state.orderTable || '')}" placeholder="${kind === 'room' ? 'e.g. 104' : 'e.g. 7'}"></label>`;
+      <details class="cart-place"${open ? ' open' : ''}>
+        <summary>${vt === 'hotel' ? 'Add your room number' : vt === 'hotel_restaurant' ? 'At a table or in your room? Add the number' : 'Sitting at a table? Add the number'} <small>(optional)</small></summary>
+        ${vt === 'hotel_restaurant' ? `<fieldset class="pay-choice place-kind"><legend>Where are you?</legend>
+          <label><input type="radio" name="place-kind" value="table" ${kind === 'table' ? 'checked' : ''}><span>At a table</span></label>
+          <label><input type="radio" name="place-kind" value="room" ${kind === 'room' ? 'checked' : ''}><span>In my room</span></label>
+        </fieldset>` : ''}
+        <label class="cart-field">${kind === 'room' ? 'Room number' : 'Table number'}<input id="order-table" maxlength="7" autocomplete="off" inputmode="${kind === 'room' ? 'numeric' : 'text'}" value="${esc(state.orderTable || '')}" placeholder="${kind === 'room' ? 'e.g. 104' : 'e.g. 7'}"></label>
+        <p class="cart-place-note">Leave it empty for takeaway: we'll call your name when it's ready.</p>
+      </details>`;
 }
 const placeKind = () => (venueType(data) === 'hotel' ? 'room' : venueType(data) === 'hotel_restaurant' ? (state.orderPlaceKind || 'table') : 'table');
 
+function keepPlace() {
+  state.orderTable = $('#order-table')?.value ?? state.orderTable;
+  state.placeOpen = $('.cart-place')?.open ?? state.placeOpen;
+}
 function openCart() { openSheet(cartHtml(), { kind: 'cart' }); fillPayQr(); }
 function refreshCartSheet() {
   state.orderNote = $('#order-note')?.value ?? state.orderNote;
-  state.orderTable = $('#order-table')?.value ?? state.orderTable;
+  keepPlace();
   keepGuest();
   const scroll = $('#sheet .sheet-scroll');
   const top = scroll.scrollTop;
@@ -1987,9 +2024,9 @@ function sendWhatsApp() {
 async function placeOrder() {
   const btn = $('#place-order');
   const err = $('#order-err');
-  const typed = $('#order-table')?.value.trim().replace(/^(table|room)\s*/i, '');
-  const table = tableNo || (typed ? (placeKind() === 'room' ? roomId(typed) : typed.replace(/[^\w-]/g, '').slice(0, 12)) : '');
-  if (!table) { err.textContent = `Please enter your ${placeKind() === 'room' ? 'room' : 'table'} number.`; $('#order-table')?.focus(); return; }
+  // No number is fine (takeaway, counter): the order then goes in under the guest's name.
+  const typed = ($('#order-table')?.value || '').trim().replace(/^(table|room)\s*/i, '').replace(/[^\w-]/g, '');
+  const table = tableNo || (typed ? (placeKind() === 'room' ? roomId(typed) : typed.slice(0, 12)) : '');
   keepGuest();
   const name = (guest().name || '').trim();
   const phone = tenDigits(guest().phone);
@@ -2002,7 +2039,7 @@ async function placeOrder() {
     const sb = await getSupabase();
     const { data: res, error } = await sb.rpc('place_order', {
       p_slug: slug,
-      p_table: table,
+      p_table: table || null,
       p_items: orderItems(),
       p_note: $('#order-note')?.value || null,
       p_name: name,
@@ -2135,17 +2172,17 @@ let statusTimer;
 const PAY_TAG = { paid: 'Paid', upi_claimed: 'Payment sent' };
 function stepsHtml(o) {
   const at = ['new', 'accepted', 'ready', 'served'].indexOf(o.status);
-  return o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`;
+  return o.status === 'cancelled' ? '' : `<ol class="steps">${['Sent', 'Preparing', 'Ready', !o.table && !tableNo ? 'Collected' : 'Served'].map((l, i) => `<li class="${i <= at ? 'done' : ''}">${i <= at ? icons.check : ''}<span>${l}</span></li>`).join('')}</ol>`;
 }
 function statusHtml(list) {
   const place = tableNo || list[0]?.table;
   if (list.length <= 1) {
     const o = list[0];
     if (!o) return `<div class="sheet-body order-status"><h2 id="sheet-title">No open orders</h2><button type="button" class="btn ghost" data-reorder>Back to the menu</button></div>`;
-    const [title, sub] = STATUS[o.status] || STATUS.new;
+    const [title, sub] = statusOf(o);
     return `
     <div class="sheet-body order-status">
-      <p class="eyebrow">Order #${esc(o.number)}${place ? ` · ${esc(placeLabel(place))}` : ''}</p>
+      <p class="eyebrow">Order #${esc(o.number)} · ${place ? esc(placeLabel(place)) : 'Takeaway'}</p>
       <h2 id="sheet-title">${esc(title)}</h2>
       <p class="muted">${esc(sub)}</p>
       ${stepsHtml(o)}
@@ -2160,7 +2197,7 @@ function statusHtml(list) {
       <ul class="my-orders">${list.map((o) => `
         <li class="mo st-${esc(o.status)}">
           <div class="mo-top"><b>Order #${esc(o.number)}</b><span>${esc(rupees(o.total))}</span></div>
-          <p class="mo-st">${esc((STATUS[o.status] || STATUS.new)[0])}${tableUpiOn() && PAY_TAG[o.pay] && o.status !== 'cancelled' ? ` · <span class="mo-pay">${PAY_TAG[o.pay]}</span>` : ''}</p>
+          <p class="mo-st">${esc(statusOf(o)[0])}${tableUpiOn() && PAY_TAG[o.pay] && o.status !== 'cancelled' ? ` · <span class="mo-pay">${PAY_TAG[o.pay]}</span>` : ''}</p>
           ${stepsHtml(o)}
         </li>`).join('')}
       </ul>

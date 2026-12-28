@@ -15,6 +15,8 @@ import { CONFIG } from '../assets/js/config.js';
 import { renderPartners, partnerFor, invite, setPartnerCtx } from './partners.js';
 import { confirmDialog, openDialog } from './dialog.js';
 import { renderOutlets, outletName } from './outlets.js';
+import { renderStaff } from './staff.js';
+import { renderBills } from './bills.js';
 import { findSizeGroups, mergeSizeGroups } from '../assets/js/sizes.js';
 
 const root = document.getElementById('admin');
@@ -49,7 +51,22 @@ const tokenType = params.get('type') === 'recovery' ? 'recovery' : 'invite';
 // The 7-day welcome link from the onboarding email: ?welcome=<token> (see supabase/functions/welcome-link).
 let welcomeToken = params.get('welcome'); // read once: after it's used, boot() must not open it again
 let dirty = false;
-const VIEWS = ['orders', 'items', 'categories', 'branding', 'insights', 'tables', 'outlets'];
+const VIEWS = ['orders', 'items', 'categories', 'branding', 'insights', 'tables', 'bills', 'staff', 'outlets'];
+/* What this login may do here: null = everything (the owner, NomNom, demo mode), or a list from supabase/staff-access.sql.
+   The database enforces the same rules; this only keeps tabs and buttons people can't use off their screen. */
+let myPerms = null;
+const can = (p) => !myPerms || myPerms.includes(p)
+  || (p === 'soldout' && (myPerms.includes('items') || myPerms.includes('settings'))) || (p === 'items' && myPerms.includes('settings'));
+const isOwner = () => isAdmin || myRole === 'owner';
+// Restaurants see Bills and Staff once the database has staff-access.sql and bills.sql (run together; my_outlets() then returns perms).
+let dbReady = true;
+const billsOn = () => can('bills') && (dbReady || isAdmin);
+const TABS = [
+  ['orders', 'Orders', () => can('orders')], ['items', 'Items', () => can('soldout')], ['categories', 'Categories', () => can('settings')],
+  ['branding', 'Branding', () => can('settings')], ['bills', 'Bills', billsOn], ['insights', 'Insights', () => can('insights')],
+  ['tables', 'Tables & QR', () => can('settings')], ['staff', 'Staff', () => MODE === 'live' && isOwner() && (dbReady || isAdmin)], ['outlets', 'Outlets', () => showOutlets()],
+];
+const allowed = (id) => TABS.some(([k, , ok]) => k === id && ok());
 // The open tab survives a refresh (per browser tab), so a reload doesn't throw the owner back to Orders.
 let view = (() => { try { const v = sessionStorage.getItem('qrdash:view'); if (VIEWS.includes(v)) return v; } catch { /* private mode */ } return supabaseEnabled() ? 'orders' : 'items'; })();
 let viewSeq = 0; // bumps on every tab render; async work from an older render checks it and stops
@@ -241,6 +258,7 @@ async function boot() {
     // Owners see every outlet of their brand; managers only theirs. Older databases without outlets.sql: owned menus.
     const mine = await sb.rpc('my_outlets');
     if (!mine.error) outlets = mine.data || [];
+    else if (!/my_outlets|schema cache/i.test(mine.error.message || '')) return fatal(`Couldn't load your restaurant: ${mine.error.message}`);
     else {
       const { data: rows, error } = await sb.from('menus').select('slug').eq('owner_id', session.user.id).order('slug');
       if (error) return fatal(`Couldn't load your restaurant: ${error.message}`);
@@ -250,12 +268,15 @@ async function boot() {
     const open = outlets.find((r) => r.slug === slug) || outlets[0];
     slug = open.slug;
     myRole = open.role;
+    dbReady = 'perms' in open;
+    myPerms = open.role === 'owner' ? null : open.perms || null; // no list: a database without staff-access.sql, where managers do everything
     approval = open.approval || 'live';
     if (params.get('r') !== slug) history.replaceState(null, '', `?r=${encodeURIComponent(slug)}${location.hash}`);
-    const { data: row } = await sb.from('menus').select('*').eq('slug', slug).single();
+    const { data: row, error: rowErr } = await sb.from('menus').select('*').eq('slug', slug).maybeSingle();
+    if (rowErr) return fatal(`Couldn't load your menu: ${rowErr.message}`); // never the start screen: the menu is there, the connection isn't
     menuPaused = row?.archived_at ? 'archived' : row?.suspended ? 'paused' : '';
     menu = row?.data && Object.keys(row.data).length ? row.data : null;
-    if (!menu) return renderStart();
+    if (!menu) return can('settings') ? renderStart() : fatal('This menu isn\'t set up yet. Please ask the owner.', true);
   } else {
     try {
       menu = (await loadMenu(slug, 'local')).data;
@@ -265,6 +286,24 @@ async function boot() {
   }
   normalize();
   renderApp();
+}
+
+/* Staff can mark items sold out while the owner has the menu open. When publishing, an item whose availability wasn't
+   touched here keeps whatever is live, so an old screen never puts a sold-out dish back on. */
+let baseAvail = new Map();
+const availSig = (d) => JSON.stringify([d.available !== false, (d.sizes || []).map((x) => [x.label, x.available !== false])]);
+const rememberAvail = () => { baseAvail = new Map(menu.dishes.map((d) => [d.id, availSig(d)])); };
+function keepLiveAvail(live) {
+  const now = new Map((live?.dishes || []).map((d) => [d.id, d]));
+  for (const d of menu.dishes) {
+    const l = now.get(d.id);
+    if (!l || availSig(d) !== baseAvail.get(d.id) || availSig(l) === availSig(d)) continue;
+    d.available = l.available !== false;
+    for (const s of d.sizes || []) {
+      const ls = (l.sizes || []).find((x) => x.label === s.label);
+      if (ls?.available === false) s.available = false; else delete s.available;
+    }
+  }
 }
 
 function normalize() {
@@ -279,10 +318,12 @@ function normalize() {
     d.tags ||= [];
     d.badges ||= [];
   }
+  rememberAvail();
 }
 
 function fatal(msg, withSignOut = false) {
-  root.innerHTML = `<div class="login"><div><h1>Dashboard</h1><p>${esc(msg)}</p>${withSignOut ? '<p style="margin-top:14px"><button class="btn ghost" id="signout">Sign out</button></p>' : ''}</div></div>`;
+  root.innerHTML = `<div class="login"><div><h1>Dashboard</h1><p>${esc(msg)}</p><p style="margin-top:14px">${withSignOut ? '<button class="btn ghost" id="signout">Sign out</button>' : '<button class="btn" id="retry">Try again</button>'}</p></div></div>`;
+  $('#retry')?.addEventListener('click', () => location.reload());
   $('#signout')?.addEventListener('click', signOut);
 }
 
@@ -447,45 +488,45 @@ function previewUrl() {
 function renderApp() {
   applyTheme();
   document.title = `${menu.name} · Dashboard`;
+  if (!allowed(view)) view = (TABS.find(([, , ok]) => ok()) || TABS[0])[0];
   root.innerHTML = `
     <header class="top">
       ${isAdmin ? '<a class="btn ghost sm" href="./" id="to-partners">← Partners</a>' : ''}
       <span class="product">NomNom <span>Dashboard</span></span>
       ${outlets.length > 1 ? `<select class="input outlet-switch" id="outlet-switch" aria-label="Choose outlet">${outlets.map((o) => `<option value="${esc(o.slug)}" ${o.slug === slug ? 'selected' : ''}>${esc(outletName(o))}${o.approval === 'pending' ? ' (waiting for approval)' : ''}</option>`).join('')}</select>` : `<span class="rest">${esc(menu.name)}</span>`}
       <span class="mode ${MODE === 'live' ? 'live' : ''}">${MODE === 'live' ? 'Live' : 'Demo · saved in this browser'}</span>
-      <label class="order-switch" title="On: guests can order from their table. Off: guests can only view the menu.">
+      ${can('settings') ? `<label class="order-switch" title="On: guests can order from their table. Off: guests can only view the menu.">
         <input type="checkbox" id="ordering-toggle" role="switch" ${menu.ordering?.enabled ? 'checked' : ''}>
         <span class="os-track" aria-hidden="true"></span>
         <span class="os-label">Table ordering <b>${menu.ordering?.enabled ? 'On' : 'Off'}</b></span>
-      </label>
+      </label>` : ''}
       <div class="top-actions">
         <a class="btn ghost sm" id="preview-link" href="${esc(previewUrl())}" target="_blank" rel="noopener" aria-label="Preview the menu">${I.ext}<span class="hide-sm">Preview</span></a>
-        <button class="btn sm" id="publish" disabled><span class="hide-sm">All changes saved</span><span class="show-sm">Saved</span></button>
+        ${can('items') ? '<button class="btn sm" id="publish" disabled><span class="hide-sm">All changes saved</span><span class="show-sm">Saved</span></button>' : ''}
         <button class="icon-btn" id="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions">${I.more}</button>
         <div class="menu-pop" id="more-pop" role="menu" hidden>
-          <button role="menuitem" data-act="export">Export menu (JSON)</button>
-          <label role="menuitem">Import menu (JSON)<input type="file" accept="application/json,.json" id="import" class="sr-only"></label>
+          ${can('settings') ? `<button role="menuitem" data-act="export">Export menu (JSON)</button>
+          <label role="menuitem">Import menu (JSON)<input type="file" accept="application/json,.json" id="import" class="sr-only"></label>` : ''}
           ${MODE === 'demo' ? '<button role="menuitem" data-act="reset">Reset to sample data</button>' : '<button role="menuitem" data-act="signout">Sign out</button>'}
         </div>
       </div>
     </header>
     <nav class="tabs" role="tablist">
-      ${[['orders', 'Orders'], ['items', 'Items'], ['categories', 'Categories'], ['branding', 'Branding'], ['insights', 'Insights'], ['tables', 'Tables & QR'], ...(showOutlets() ? [['outlets', 'Outlets']] : [])]
-        .map(([id, l]) => `<button class="tab" role="tab" data-view="${id}" aria-selected="${view === id}">${l}</button>`).join('')}
+      ${TABS.filter(([, , ok]) => ok()).map(([id, l]) => `<button class="tab" role="tab" data-view="${id}" aria-selected="${view === id}">${l}</button>`).join('')}
     </nav>
     ${menuPaused ? `<div class="admin-strip paused" role="note">${adminEditing ? `This menu is <b>${menuPaused}</b>: guests see “Menu unavailable”. ${menuPaused === 'archived' ? 'Restore' : 'Resume'} it from Partners.` : `Your menu is <b>${menuPaused}</b>, so guests see “Menu unavailable”. Please contact NomNom at <a href="mailto:contact@heynomnom.in">contact@heynomnom.in</a>.`}</div>` : ''}
     ${approval === 'pending' ? `<div class="admin-strip" role="note">This is a new outlet waiting for NomNom's approval. Set up its menu now; guests can open it once it's approved.</div>` : ''}
     ${adminEditing ? `<div class="admin-strip" role="note">Super admin: you're editing <b>${esc(menu.name)}</b>'s menu. Changes go live for their guests when you publish.</div>` : ''}
     <main class="view" id="view"></main>`;
 
-  $('#publish').onclick = publish;
+  $('#publish')?.addEventListener('click', publish);
   $('#outlet-switch')?.addEventListener('change', (e) => {
     if (dirty && !confirm('You have unsaved changes. Switch outlet without publishing?')) { e.target.value = slug; return; }
     dirty = false;
     location.href = `?r=${encodeURIComponent(e.target.value)}`;
   });
   $('#to-partners')?.addEventListener('click', (e) => { if (dirty && !confirm('You have unsaved changes. Leave without publishing?')) e.preventDefault(); else dirty = false; });
-  $('#ordering-toggle').onchange = (e) => setOrdering(e.target.checked);
+  $('#ordering-toggle')?.addEventListener('change', (e) => setOrdering(e.target.checked));
   $('.tabs').onclick = (e) => {
     const t = e.target.closest('[data-view]');
     if (!t) return;
@@ -515,16 +556,20 @@ function renderApp() {
     }
     if (act === 'signout') signOut();
   });
-  $('#import').onchange = importJson;
+  $('#import')?.addEventListener('change', importJson);
   setDirty(dirty);
-  if (view === 'outlets' && !showOutlets()) view = 'orders';
   if (view !== 'orders' && view !== 'insights') renderView(); // these don't need live orders: show them at once
   initOps()
     .catch((err) => toast(`Live orders couldn't connect (${err?.message || err}). Reload to try again.`, true))
     .finally(() => { if (view === 'orders' || view === 'insights') renderView(); });
 }
 
-// Owners (and super admins) manage outlets and managers; branch managers don't see the tab.
+const outletTitle = () => { const o = outlets.find((x) => x.slug === slug); return o ? outletName(o) : menu.name; };
+let billWanted = null; // { place, orderId }: "Make bill" on an order or a table call opens the Bills tab on it
+const billCtx = () => { const want = billWanted; billWanted = null; return { sb: opsSb, slug, mode: MODE, menu: () => menu, toast, owner: isOwner(), want }; };
+function openBill(want) { billWanted = want; view = 'bills'; renderView(); }
+
+// Owners manage outlets; their staff don't see the tab.
 function showOutlets() { return MODE === 'live' && !adminEditing && myRole === 'owner' && outlets.length > 0; }
 
 /* Every tab renders into a fresh #view. A slow tab you just left (Insights, Tables, Outlets load data) then writes
@@ -550,6 +595,8 @@ function renderView() {
       : view === 'categories' ? renderCategories()
       : view === 'insights' ? renderInsights(v)
       : view === 'tables' ? renderTables(v)
+      : view === 'bills' ? initOps().then(() => (seq === viewSeq ? renderBills(v, billCtx()) : null))
+      : view === 'staff' && allowed('staff') ? getSupabase().then((sb) => (seq === viewSeq ? renderStaff(v, { sb, slug, toast, name: outletTitle() }) : null))
       : view === 'outlets' && showOutlets() ? getSupabase().then((sb) => (seq === viewSeq ? renderOutlets(v, { sb, slug, outlets, toast, reload: () => location.reload() }) : null))
       : renderBranding();
     Promise.resolve(r).catch(fail);
@@ -615,21 +662,27 @@ async function publishPart(key, value, what = 'opening notice') {
 }
 
 // Live orders keep running on every tab, so new orders ring and notify wherever the owner is.
-let opsStarted = false;
-async function initOps() {
+let opsStarted = null;
+let opsSb = null;
+function initOps() { return (opsStarted ||= startOps().catch((err) => { opsStarted = null; throw err; })); }
+async function startOps() {
+  opsSb = MODE === 'live' ? await getSupabase() : null;
   const ctx = {
-    sb: MODE === 'live' ? await getSupabase() : null,
+    sb: opsSb,
     slug,
     mode: MODE,
     menu: () => menu,
     fmt,
     toast,
     setDirty,
+    can,
+    isOwner,
+    openBill: billsOn() && MODE === 'live' ? openBill : null,
     setOrdering: (on) => { const t = $('#ordering-toggle'); t.checked = on; return setOrdering(on); },
     publishPart,
     onOrdersChange: () => { if (view === 'orders' && !$('.drawer')) renderOrders($('#view')); },
   };
-  if (!opsStarted) { opsStarted = true; await startOrders(ctx); }
+  await startOrders(ctx);
 }
 
 async function publish() {
@@ -648,14 +701,26 @@ async function publish() {
     let previous = null;
     if (MODE === 'live') {
       previous = (await (await getSupabase()).from('menus').select('data').eq('slug', slug).maybeSingle()).data?.data || null;
+      keepLiveAvail(previous);
       // WhatsApp Ordering on/off is saved the moment its switch is flipped (Orders tab or Partners): keep the live value.
       const waOn = Boolean(previous?.whatsappOrdering?.enabled);
       if (waOn || menu.whatsappOrdering) menu.whatsappOrdering = { ...(menu.whatsappOrdering || {}), enabled: waOn };
       // The type of place (restaurant, hotel…) is set by NomNom in Partners → Details: keep it.
       const vt = previous?.venueType || partner?.venue;
       if (vt) menu.venueType = vt;
+      // Someone who may change items only sends the items; everything else stays exactly as it is live.
+      if (!can('settings') && previous) {
+        menu = { ...previous, dishes: menu.dishes, ...(menu.extras ? { extras: menu.extras } : {}) };
+        normalize();
+      }
+      // The UPI ID guests pay to is the owner's to change: a manager's older copy never overwrites it.
+      if (!isOwner() && previous) {
+        if (previous.payments) menu.payments = previous.payments; else delete menu.payments;
+        for (const k of ['upi', 'qr']) { if (!menu.whatsappOrdering) break; if (previous.whatsappOrdering?.[k]) menu.whatsappOrdering[k] = previous.whatsappOrdering[k]; else delete menu.whatsappOrdering[k]; }
+      }
       await saveSupabase(slug, menu);
     } else await saveLocal(slug, menu);
+    rememberAvail();
     setDirty(false);
     toast(MODE === 'live' ? 'Published — guests see the new menu now.' : 'Saved in this browser. Use Preview to see it.');
     // Remove photos/videos the published menu no longer uses (replaced or deleted items). Never blocks publishing.
@@ -920,20 +985,21 @@ function renderItems() {
         <option value="all">All categories</option>
         ${cats.map((c) => `<option value="${esc(c.match)}" ${itemCat === c.match ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
       </select>
-      ${findSizeGroups(menu.dishes).length ? `<button class="btn ghost" id="combine-sizes" title="Items that are one dish in different sizes">Combine sizes (${findSizeGroups(menu.dishes).length})</button>` : ''}
-      <button class="btn ghost" id="import-items">${I.upload}Import</button>
-      <button class="btn" id="add-item">${I.plus}Add item</button>
+      ${can('items') && findSizeGroups(menu.dishes).length ? `<button class="btn ghost" id="combine-sizes" title="Items that are one dish in different sizes">Combine sizes (${findSizeGroups(menu.dishes).length})</button>` : ''}
+      ${can('items') ? `<button class="btn ghost" id="import-items">${I.upload}Import</button>
+      <button class="btn" id="add-item">${I.plus}Add item</button>` : ''}
     </div>
+    ${can('items') ? '' : '<p class="hint" style="margin-bottom:12px">Switch an item to sold out and guests see it straight away.</p>'}
     <div class="stats">
       <span><b>${total}</b> items</span><span><b>${videos}</b> with video</span>
       <span class="${off ? 'warn' : ''}"><b>${off}</b> unavailable</span>
-      ${noPhoto ? `<span class="warn"><b>${noPhoto}</b> missing a photo</span>` : ''}
+      ${noPhoto && can('items') ? `<span class="warn"><b>${noPhoto}</b> missing a photo</span>` : ''}
     </div>
     <div id="item-lists"></div>`;
   $('#item-q').oninput = (e) => { itemSearch = e.target.value; renderItemLists(); };
   $('#item-cat').onchange = (e) => { itemCat = e.target.value; renderItemLists(); };
-  $('#add-item').onclick = () => openEditor(null);
-  $('#import-items').onclick = openImport;
+  $('#add-item')?.addEventListener('click', () => openEditor(null));
+  $('#import-items')?.addEventListener('click', openImport);
   $('#combine-sizes')?.addEventListener('click', openCombineSizes);
   $('#item-lists').addEventListener('click', onItemListClick);
   $('#item-lists').addEventListener('change', onItemListChange);
@@ -969,12 +1035,12 @@ function itemRow(d, siblings) {
       </div>
       <div class="tools">
         <label class="toggle"><input type="checkbox" data-avail ${d.available === false ? '' : 'checked'} aria-label="${esc(d.name)} available">${d.available === false ? 'Sold out' : 'Available'}</label>
-        <span class="reorder">
+        ${can('items') ? `<span class="reorder">
           <button class="icon-btn" data-move="-1" aria-label="Move ${esc(d.name)} up" ${i <= 0 ? 'disabled' : ''}>${I.up}</button>
           <button class="icon-btn" data-move="1" aria-label="Move ${esc(d.name)} down" ${i >= siblings.length - 1 ? 'disabled' : ''}>${I.down}</button>
-        </span>
+        </span>` : d.sizes?.length > 1 ? d.sizes.map((x) => `<label class="toggle"><input type="checkbox" data-avail-size="${esc(x.label)}" ${x.available === false ? '' : 'checked'} aria-label="${esc(d.name)} ${esc(x.label)} available">${esc(x.label)}</label>`).join('') : ''}
       </div>
-      <button class="btn ghost sm edit" data-edit>Edit</button>
+      ${can('items') ? '<button class="btn ghost sm edit" data-edit>Edit</button>' : ''}
     </li>`;
 }
 
@@ -995,9 +1061,23 @@ function onItemListClick(e) {
     animateMove(renderItemLists, { key: 'data-id', moved: d.id, focus: `[data-move="${mv.dataset.move}"]` });
   }
 }
-function onItemListChange(e) {
-  if (!e.target.matches('[data-avail]')) return;
+async function onItemListChange(e) {
+  if (!e.target.matches('[data-avail], [data-avail-size]')) return;
   const d = menu.dishes.find((x) => x.id === e.target.closest('.item').dataset.id);
+  // Staff without menu editing: saved at once, only this item (or size), through set_sold_out().
+  if (!can('items')) {
+    const box = e.target;
+    const size = box.dataset.availSize ?? null;
+    const on = box.checked;
+    box.disabled = true;
+    const { error } = await (await getSupabase()).rpc('set_sold_out', { p_slug: slug, p_dish: d.id, p_available: on, p_size: size });
+    if (error) { box.checked = !on; box.disabled = false; toast(`Couldn't save: ${error.message}`, true); return; }
+    if (size === null) d.available = on;
+    else d.sizes.find((x) => x.label === size).available = on;
+    toast(`${d.name}${size ? ` (${size})` : ''} is ${on ? 'available' : 'sold out'}. Guests see it now.`);
+    if ($('#item-lists')) renderItemLists();
+    return;
+  }
   d.available = e.target.checked;
   setDirty();
   renderItemLists();
@@ -1821,6 +1901,19 @@ function renderBranding() {
       <p class="hint" style="margin-top:8px">Any image works: after choosing it you can zoom and drag to frame it. Without a logo we show your first letter.</p>
     </div>
     <div class="panel">
+      <h3>Opening animation</h3>
+      <p>The short animation guests see while the menu opens.</p>
+      <div class="splash-opt">
+        <div class="splash-demo" aria-hidden="true">${menu.splashBrand && menu.logo ? `<img data-media="${esc(menu.logo)}" alt=""><span>×</span>` : ''}<img class="nn" src="../assets/brand/nomnom-logo-t.webp" alt=""></div>
+        <label class="order-switch">
+          <input type="checkbox" id="splash-on" role="switch" ${menu.splashBrand ? 'checked' : ''} ${menu.logo ? '' : 'disabled'}>
+          <span class="os-track" aria-hidden="true"></span>
+          <span class="os-label">Show your logo with NomNom's <b>${menu.splashBrand ? 'On' : 'Off'}</b></span>
+        </label>
+      </div>
+      <p class="hint" style="margin-top:8px">${menu.logo ? `Guests see “${esc(menu.name)} × NomNom”. Changes go live when you Save &amp; publish.` : 'Upload a logo above to use this.'}</p>
+    </div>
+    <div class="panel">
       <h3>Cover image</h3>
       <div class="cover-edit" style="margin-top:10px">
         ${menu.cover ? `<img data-media="${esc(menu.cover)}" alt="Cover image">` : ''}
@@ -1969,6 +2062,12 @@ function renderBranding() {
     $('#hero-on').closest('.panel').querySelector('.os-label b').textContent = e.target.checked ? 'On' : 'Off';
     $('#hero-dish').disabled = !e.target.checked;
     $('#hero-label').disabled = !e.target.checked;
+  };
+  $('#splash-on').onchange = (e) => {
+    if (e.target.checked) menu.splashBrand = true; else delete menu.splashBrand;
+    setDirty();
+    renderBranding();
+    $('#splash-on')?.focus();
   };
   $('#top-on').onchange = (e) => {
     if (e.target.checked) delete menu.showBestSellers; else menu.showBestSellers = false;

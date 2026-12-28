@@ -93,6 +93,10 @@ their orders from that phone (kept 12 hours) and pays the unpaid ones in one UPI
 card (tap to call), the KOT, alerts and the CSV export. Needs [`guest-details.sql`](guest-details.sql) (run once, after
 sizes.sql; it replaces `place_order`).
 
+**Orders without a table** (main QR, takeaway): the table or room number is optional; the order then shows as
+"Takeaway" with the guest's name. Needs [`takeaway-orders.sql`](takeaway-orders.sql) (run once, after
+extras-and-whatsapp-orders.sql and push.sql; it replaces `place_order`).
+
 **Printing**: every order has Print; **Auto-print** (Orders tab, saved per device) prints each new order by itself. For
 no print dialog, the Orders tab offers a Windows launcher and a Mac command that open Chrome with `--kiosk-printing`
 (set the slip printer as the default). Phones and tablets always show the print dialog.
@@ -127,9 +131,28 @@ How it works:
 - New outlets are **pending**: guests can't open them and they aren't on the brand link. Approve them in
   **Partners** (filter "Waiting for approval" → **Approve outlet**). Bill each outlet, or set the brand's bulk deal
   under **Brand & deal**.
-- Owners invite **managers** per outlet. A manager sees only that outlet: orders, staff calls, sold out, prices, dishes
-  and photos; no Outlets tab.
 - Copied outlets share photo and video files; publishing one outlet never deletes files another still uses.
+
+## Staff logins (staff-access.sql + invite-manager)
+
+Run [`staff-access.sql`](staff-access.sql) once, after outlets.sql. Owners add people in **Staff** and pick a role
+(Server / kitchen, Cashier, Manager) or tick exactly what they can do: orders, sold out, items, bills, insights, menu
+settings. A person sees only those tabs of that one outlet, and the database checks the same access with `can_do(slug, perm)`.
+Only the owner can add staff, change bill details or change the UPI ID. Managers invited before this file keep everything
+they had; a new invite starts with orders and sold out only.
+
+## Bills (bills.sql)
+
+Run [`bills.sql`](bills.sql) once, after staff-access.sql. The owner fills in **Bills → Bill details** (legal name,
+address, GSTIN, tax rates, number prefix); then anyone with bills access makes a GST bill from a table's or room's orders,
+or from scratch, and prints it (A4 or 80 mm slip) or downloads it as HTML.
+
+- Numbers run without gaps per outlet and financial year (`HAM/2627/00001`, 16 characters at most). A bill can't be edited
+  or deleted: cancel it (its number stays used) and make a new one.
+- Rates: food 5% (18% for "specified premises"), rooms 5% up to ₹7,500 a night and 18% above, alcohol VAT set by the
+  owner. All sales are intra-state (CGST + SGST/UTGST): the place of supply is the restaurant or hotel. `admin/gst.js`
+  does the maths and `issue_bill()` checks it again.
+- Not covered: e-invoices (IRN) for businesses over ₹5 crore billing other businesses, and credit notes.
 
 ## Demo account
 

@@ -3,7 +3,7 @@
    - The brand link for Instagram (menu.heynomnom.in/?b=<brand>), which lists the live outlets
    - Every outlet with its status; open its dashboard, rename its area
    - Add an outlet: a copy of this outlet's menu, or empty (then import). NomNom approves it before guests see it.
-   - Branch managers of the open outlet: invite (Edge Function invite-manager) and remove
+   - (Each outlet's own people and what they may do: the Staff tab, staff.js)
    - Last 30 days per outlet
    Needs supabase/outlets.sql. Plan: plans/multi-outlet.md
    ========================================================== */
@@ -58,7 +58,6 @@ export async function renderOutlets(v, c) {
       </table></div>
       <p style="margin-top:12px"><button class="btn sm" data-act="add">+ Add an outlet</button></p>
     </div>
-    <div class="panel" id="mgr-panel"><h3>Managers of ${esc(outletName(here))}</h3><p class="hint">Loading…</p></div>
     <div class="panel" id="stats-panel"><h3>All outlets · last 30 days</h3><p class="hint">Loading…</p></div>`;
 
   v.onclick = async (e) => {
@@ -70,28 +69,8 @@ export async function renderOutlets(v, c) {
     if (act === 'copy-brand') { await navigator.clipboard.writeText(brandLink(here.brand_slug)).catch(() => {}); c.toast('Brand link copied. Put it in your Instagram bio.'); }
     if (act === 'add') addOutlet(c, here);
     if (act === 'rename' && o) rename(c, o);
-    if (act === 'invite') inviteManager(c, here);
-    if (act === 'remove-mgr') removeManager(c, here, b.dataset.user, b.dataset.email);
-    if (act === 'copy-welcome') { await navigator.clipboard.writeText(b.dataset.url).catch(() => {}); c.toast('Invite link copied. Send it to the manager on WhatsApp.'); }
   };
-  loadManagers(c, here);
   loadStats(c, here);
-}
-
-async function loadManagers(c, here) {
-  const el = document.getElementById('mgr-panel');
-  if (!el) return;
-  const { data, error } = await c.sb.rpc('outlet_managers', { p_slug: c.slug });
-  if (error) { el.innerHTML = `<h3>Managers</h3><p class="error">${needsSql(error.message) ? 'Not set up yet: ask NomNom to switch on outlets.' : esc(error.message)}</p>`; return; }
-  el.innerHTML = `
-    <h3>Managers of ${esc(outletName(here))} <small>${data.length}</small></h3>
-    <p>A manager signs in with their own email and sees only this outlet: orders, staff calls, sold out, prices, dishes and photos.
-      They can't add outlets, see other outlets or invite people.</p>
-    ${data.length ? `<table class="tbl"><tbody>${data.map((m) => `
-      <tr><td>${esc(m.email)}</td><td>${m.joined ? '<span class="pill live">Signed in</span>' : '<span class="pill invited">Invited</span>'}</td>
-        <td class="n"><button class="btn ghost sm" data-act="remove-mgr" data-user="${esc(m.user_id)}" data-email="${esc(m.email)}">Remove</button></td></tr>`).join('')}
-      </tbody></table>` : '<p class="hint">No managers yet.</p>'}
-    <p style="margin-top:12px"><button class="btn ghost sm" data-act="invite">+ Invite a manager</button></p>`;
 }
 
 async function loadStats(c, here) {
@@ -173,43 +152,4 @@ async function rename(c, o) {
   if (error) { c.toast(error.message, true); return; }
   c.toast('Renamed.');
   c.reload();
-}
-
-async function inviteManager(c, here) {
-  let email;
-  const v = await openDialog({
-    title: `Invite a manager to ${outletName(here)}`,
-    body: `<label class="field">Their email<input class="input" type="email" name="email" required autocomplete="off"></label>
-      <p class="hint">They get an email to choose a password, valid for 7 days. You also get the link to send on WhatsApp.</p>`,
-    buttons: [{ label: 'Cancel', value: 'no', kind: 'ghost' }, { label: 'Send invite', value: 'yes', submit: true, check: (d) => { email = d.querySelector('[name=email]').value.trim(); return true; } }],
-    onOpen: (d) => d.querySelector('[name=email]').focus(),
-  });
-  if (v !== 'yes') return;
-  c.toast('Sending invite…');
-  const { data, error } = await c.sb.functions.invoke('invite-manager', { body: { slug: c.slug, email } });
-  let res = data;
-  if (error?.context?.json) { try { res = await error.context.json(); } catch { /* keep */ } }
-  if (!res?.welcome_url) { c.toast(res?.error || error?.message || 'Couldn\'t send the invite.', true); return; }
-  await openDialog({
-    title: res.email_sent ? `Invite sent to ${res.email}` : `Send this link to ${res.email}`,
-    body: `<p>${res.email_sent ? 'They\'ll get an email from NomNom. You can also send them this link' : 'The email couldn\'t be sent right now. Send them this link'} (valid till ${esc(res.expires)}):</p>
-      <p class="p-link" style="word-break:break-all"><code>${esc(res.welcome_url)}</code></p>
-      <p><button type="button" class="btn ghost sm" id="cp-wl">Copy link</button></p>`,
-    buttons: [{ label: 'Done', value: 'ok', submit: true }],
-    onOpen: (d) => { d.querySelector('#cp-wl').onclick = async () => { await navigator.clipboard.writeText(res.welcome_url).catch(() => {}); c.toast('Invite link copied.'); }; },
-  });
-  loadManagers(c, here);
-}
-
-async function removeManager(c, here, user, email) {
-  const ok = await confirmDialog({
-    title: `Remove ${email}?`,
-    body: `They lose access to ${esc(outletName(here))}'s dashboard and stop getting order alerts on their phone. Their login stays.`,
-    confirm: 'Remove', danger: true,
-  });
-  if (!ok) return;
-  const { error } = await c.sb.rpc('remove_manager', { p_slug: c.slug, p_user: user });
-  if (error) { c.toast(error.message, true); return; }
-  c.toast(`${email} is removed.`);
-  loadManagers(c, here);
 }

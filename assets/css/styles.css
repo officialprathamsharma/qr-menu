@@ -748,6 +748,17 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 .cl-txt { display: flex; flex-direction: column; min-width: 0; }
 .table-chip.quiet { opacity: .85; font-weight: 500; }
 .place-kind { margin-bottom: 4px; }
+/* Main QR: the table or room number is optional, so it folds away */
+.cart-place { margin-top: 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); }
+.cart-place > summary { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-height: 46px; padding: 10px 40px 10px 12px; position: relative; cursor: pointer; list-style: none; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.cart-place > summary::-webkit-details-marker { display: none; }
+.cart-place > summary::after { content: ''; position: absolute; right: 16px; top: 50%; width: 8px; height: 8px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: translateY(-70%) rotate(45deg); transition: transform var(--dur-1); }
+.cart-place[open] > summary::after { transform: translateY(-30%) rotate(225deg); }
+.cart-place > summary small { color: var(--muted); font-weight: 400; }
+.cart-place > summary:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: var(--radius-sm); }
+.cart-place > :not(summary) { margin-left: 12px; margin-right: 12px; }
+.cart-place .cart-field { margin-top: 0; }
+.cart-place-note { margin-top: 8px; margin-bottom: 12px; color: var(--muted); font-size: var(--fs-xs); }
 
 /* ---------- Brand link: choose an outlet (?b=) ---------- */
 .brand-pick .gate-card { width: 100%; max-width: 400px; }
