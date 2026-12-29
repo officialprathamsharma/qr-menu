@@ -1421,6 +1421,12 @@ function bindSheet() {
     if (pk) { state.orderPlaceKind = pk.value; return refreshCartSheet(); }
     const xpick = e.target.closest('input[data-xpick]');
     if (xpick) return onExtraPick(xpick);
+    const szpick = e.target.closest('input[data-szpick]');
+    if (szpick) return onSizePick(szpick);
+    const sq = e.target.closest('[data-sq]');
+    if (sq) return onSheetQty(sq);
+    if (e.target.closest('[data-buy]')) return onSheetBuy();
+    if (e.target.closest('[data-view-order]')) return openCart();
     const payPick = e.target.closest('input[name=g-pay]');
     if (payPick) { guest().pay = payPick.value; const box = $('#sheet .pay-box'); if (box) box.open = payPick.value === 'upi'; return; }
     if (e.target.closest('[data-reorder]')) { closeSheet(); return; }
@@ -1468,6 +1474,8 @@ function openDish(id, replace = false) {
   const d = byId(id);
   if (!d) return;
   sheetExtras = new Set();
+  sheetSize = hasSizes(d) ? d.sizes.find((x) => x.available !== false)?.label || '' : '';
+  sheetQty = 1;
   openSheet(dishHtml(d), { replace, kind: 'dish' });
   $('#sheet').dataset.dish = d.id;
   // The dish page frame takes the shape of the dish's own photo or clip, so nothing is cut off and
@@ -1562,15 +1570,16 @@ function dishHtml(d) {
       ${cat ? `<p class="eyebrow">${esc(label(cat))}</p>` : ''}
       <div class="title-row"><h2 id="sheet-title">${esc(d.name)}</h2><span class="price">${esc(priceText(d))}</span></div>
       <div class="facts">${facts.join('')}</div>
-      ${extrasHtml(d)}
       ${sizesHtml(d)}
+      ${extrasHtml(d)}
+      ${inOrderHtml(d)}
       <p class="lead">${esc(d.description)}</p>
       ${d.story ? `<h4>The story</h4><p class="story">${esc(d.story)}</p>` : ''}
       ${d.chefNote ? `<blockquote>“${esc(d.chefNote)}”<cite>— ${esc(data.chef || 'The Chef')}</cite></blockquote>` : ''}
       ${pairings ? `<h4>Goes well with</h4><ul class="pairings">${pairings}</ul>` : ''}
       ${d.allergens?.length ? `<p class="allergens">Contains: ${esc(d.allergens.join(', '))}. Please tell our team about any allergies.</p>` : ''}
     </div>
-    ${canOrder() && !soldOut(d) && !hasSizes(d) ? `<div class="sheet-add">${addControl(d, true, undefined, hasExtras(d) ? [...sheetExtras] : undefined)}</div>` : ''}`;
+    ${canOrder() && !soldOut(d) && !unpriced(d) ? `<div class="sheet-add"><div class="sheet-main">${sheetAddHtml(d)}</div><div class="sheet-next"${cartCount() ? '' : ' hidden'}>${sheetNextHtml()}</div></div>` : ''}`;
 }
 
 /* ==========================================================
@@ -1610,8 +1619,11 @@ function lineOf(key) {
   return size ? null : { d, key, size: '', ex, extras, price: (Number(d.price) || 0) + exPrice, out: exOut };
 }
 const extrasLabel = (extras) => (extras?.length ? `+ ${extras.map((x) => x.name).join(', ')}` : '');
-// Extras ticked on the dish page that's open now (reset each time a dish opens).
+// What's chosen on the dish page that's open now (reset each time a dish opens).
 let sheetExtras = new Set();
+let sheetSize = '';
+let sheetQty = 1;
+const hasChoices = (d) => hasSizes(d) || hasExtras(d);
 const dishQty = (d) => [...cart].reduce((n, [k, q]) => n + (lineOf(k)?.d === d ? q : 0), 0);
 // A dish saved without a price (e.g. a new dish waiting on the restaurant) reads "Ask for price" and can't be added to an order.
 const unpriced = (d) => !hasSizes(d) && (d.price === null || d.price === undefined || d.price === '');
@@ -1650,12 +1662,11 @@ function saveCart() { pref.set(cartKey, JSON.stringify(Object.fromEntries(cart))
 
 function addControl(d, big = false, size, ex) {
   if (!canOrder() || soldOut(d) || unpriced(d)) return '';
-  // A dish with sizes or extras: cards get an "Add" button that opens the dish to choose; on the dish page each
-  // size row (and the big button) gets its own control for the extras ticked there.
+  // A dish with sizes or extras: cards get an "Add" button that opens the dish to choose (see sheetAddHtml).
   if ((hasSizes(d) && size === undefined) || (!hasSizes(d) && hasExtras(d) && ex === undefined)) {
     if (big) return '';
     const n = dishQty(d);
-    return `<span class="add pick${n ? ' has' : ''}" data-pick="${esc(d.id)}"><button type="button" class="add-first" aria-label="Choose ${hasSizes(d) ? 'a size' : 'extras'} for ${esc(d.name)}">${n ? `${n} added` : 'Add'}</button></span>`;
+    return `<span class="add pick${n ? ' has' : ''}" data-pick="${esc(d.id)}"><button type="button" class="add-first" aria-label="Choose ${hasSizes(d) ? 'a size' : 'extras'} for ${esc(d.name)}${n ? `, ${n} in your order` : ''}">Add${n ? ` · ${n}` : ''}</button></span>`;
   }
   const key = keyFor(d, size, ex);
   const line = lineOf(key);
@@ -1674,26 +1685,114 @@ function refreshAddControls(d) {
     if (l?.d === d) ctl.outerHTML = addControl(d, ctl.classList.contains('big'), l.size || undefined, l.ex);
   }
   for (const ctl of $$(`[data-pick="${CSS.escape(d.id)}"]`)) ctl.outerHTML = addControl(d);
+  refreshInOrder(d);
 }
 function refreshAllAddControls() {
   for (const ctl of $$('[data-add]')) { const l = lineOf(ctl.dataset.add); if (l) ctl.outerHTML = addControl(l.d, ctl.classList.contains('big'), l.size || undefined, l.ex); }
   for (const ctl of $$('[data-pick]')) { const d = byId(ctl.dataset.pick); if (d) ctl.outerHTML = addControl(d); }
+  const open = state.sheetOpen && $('#sheet').dataset.kind === 'dish' && byId($('#sheet').dataset.dish);
+  if (open) refreshInOrder(open);
 }
+/* Dish page: pick one size, tick extras under it, then the one Add button at the bottom. That button always stays:
+   what was added is listed under "In your order", so a guest can add the same dish again in another size. */
 function sizesHtml(d) {
   if (!hasSizes(d)) return '';
   const order = canOrder() && !soldOut(d);
   return `
-      <div class="sizes" role="group" aria-label="Sizes">
-        <p class="sizes-h">${order ? 'Choose a size' : 'Sizes'}</p>
-        ${d.sizes.map((x) => `
-        <div class="size-row${x.available === false ? ' out' : ''}">
-          <span class="sz-l">${esc(x.label)}</span><span class="sz-p">${esc(fmtPrice(x.price))}</span>
-          ${x.available === false ? '<span class="sz-out">Sold out</span>' : order ? addControl(d, false, x.label, [...sheetExtras]) : ''}
-        </div>`).join('')}
+      <div class="sizes" role="${order ? 'radiogroup' : 'group'}" aria-label="Sizes">
+        <p class="sizes-h">${order && d.sizes.length > 1 ? 'Choose a size' : d.sizes.length > 1 ? 'Sizes' : 'Size'}</p>
+        ${d.sizes.map((x) => {
+          const out = x.available === false;
+          return `
+        <${order ? 'label' : 'div'} class="size-row${order ? ' pickable' : ''}${out ? ' out' : ''}">
+          ${order ? `<input type="radio" name="dish-size" data-szpick="${esc(x.label)}" ${x.label === sheetSize ? 'checked' : ''} ${out ? 'disabled' : ''}>` : ''}
+          <span class="sz-l">${esc(x.label)}</span>
+          <span class="sz-p">${out ? '<span class="sz-out">Sold out</span>' : esc(fmtPrice(x.price))}</span>
+        </${order ? 'label' : 'div'}>`;
+        }).join('')}
       </div>`;
 }
+/** This dish's lines already in the order, each with − and +. */
+function inOrderHtml(d) {
+  if (!hasChoices(d) || !canOrder()) return '';
+  const lines = cartLines().filter((l) => l.d === d);
+  return `
+      <div class="in-order" aria-label="In your order" role="group" ${lines.length ? '' : 'hidden'}>
+        <p class="sizes-h">In your order</p>
+        ${lines.map((l) => `
+        <div class="in-row"><span class="sz-l">${esc(l.size || d.name)}${l.extras.length ? `<small>${esc(extrasLabel(l.extras))}</small>` : ''}</span><span class="sz-p">${esc(fmtPrice(l.price * l.q))}</span>${addControl(d, false, l.size || undefined, l.ex)}</div>`).join('')}
+      </div>`;
+}
+function refreshInOrder(d) {
+  const box = $('#sheet .in-order');
+  if (box && $('#sheet').dataset.dish === d.id) box.outerHTML = inOrderHtml(d);
+}
+/** The bar at the bottom of the dish page. Dishes without choices keep the plain Add / − 1 + button. */
+function sheetAddHtml(d) {
+  if (!hasChoices(d)) return addControl(d, true);
+  if (unpriced(d) || (hasSizes(d) && !sheetSize)) return '';
+  const line = lineOf(keyFor(d, sheetSize, [...sheetExtras]));
+  if (!line) return '';
+  return `<div class="sheet-buy">
+      <span class="add has qty" role="group" aria-label="How many"><button type="button" data-sq="-1" aria-label="One less" ${sheetQty <= 1 ? 'disabled' : ''}>−</button><span aria-live="polite">${sheetQty}</span><button type="button" data-sq="1" aria-label="One more" ${sheetQty >= 20 ? 'disabled' : ''}>+</button></span>
+      <button type="button" class="buy-btn" data-buy>Add to order · ${esc(fmtPrice(line.price * sheetQty))}</button>
+    </div>`;
+}
+function refreshSheetAdd(d) {
+  const bar = $('#sheet .sheet-main');
+  if (bar) bar.innerHTML = sheetAddHtml(d);
+}
+/** Once something is in the order, the dish page says what to do next, so nobody has to find the ✕ first. */
+function sheetNextHtml() {
+  const n = cartCount();
+  return `<button type="button" class="next-btn" data-close>Add more items</button><button type="button" class="next-btn go" data-view-order aria-label="View order, ${n} ${n === 1 ? 'item' : 'items'}">View order · ${n}</button>`;
+}
+function syncSheetNext() {
+  const row = $('#sheet .sheet-next');
+  if (!row) return;
+  row.hidden = !(canOrder() && cartCount());
+  row.innerHTML = sheetNextHtml();
+}
+function onSheetQty(btn) {
+  const d = byId($('#sheet').dataset.dish);
+  if (!d) return;
+  sheetQty = Math.max(1, Math.min(20, sheetQty + Number(btn.dataset.sq)));
+  const step = btn.dataset.sq;
+  refreshSheetAdd(d);
+  $(`#sheet [data-sq="${step}"]:not(:disabled)`)?.focus({ preventScroll: true });
+}
+let buyTimer = 0;
+function onSheetBuy() {
+  const d = byId($('#sheet').dataset.dish);
+  if (!d || !canOrder()) return;
+  const key = keyFor(d, sheetSize, [...sheetExtras]);
+  const line = lineOf(key);
+  if (!line || line.out) return;
+  const had = cart.get(key) || 0;
+  const now = Math.min(20, had + sheetQty);
+  cart.set(key, now);
+  saveCart();
+  sheetQty = 1;
+  refreshAddControls(d);
+  refreshSheetAdd(d);
+  syncCartBar();
+  // Say it worked on the button itself, then go back to "Add to order" (it can be tapped again straight away).
+  const btn = $('#sheet [data-buy]');
+  if (!btn) return;
+  btn.focus({ preventScroll: true });
+  btn.classList.add('done');
+  btn.innerHTML = `<span role="status">${now > had ? 'Added ✓' : '20 is the most per item'}</span>`;
+  clearTimeout(buyTimer);
+  buyTimer = setTimeout(() => { if (btn.isConnected) refreshSheetAdd(d); }, 1400);
+}
+function onSizePick(input) {
+  const d = byId($('#sheet').dataset.dish);
+  if (!d) return;
+  sheetSize = input.dataset.szpick;
+  refreshSheetAdd(d);
+}
 
-/* Extras on the dish page: tick boxes, priced "+₹30" or "Free". Ticking changes what the Add buttons add. */
+/* Extras on the dish page: tick boxes, priced "+₹30" or "Free". Ticking changes what the Add button adds. */
 function extrasHtml(d) {
   const list = dishExtras(d);
   if (!list.length) return '';
@@ -1713,10 +1812,7 @@ function onExtraPick(input) {
   const d = byId($('#sheet').dataset.dish);
   if (!d) return;
   if (input.checked) sheetExtras.add(input.dataset.xpick); else sheetExtras.delete(input.dataset.xpick);
-  const sizes = $('#sheet .sizes');
-  if (sizes) sizes.outerHTML = sizesHtml(d);
-  const add = $('#sheet .sheet-add');
-  if (add) add.innerHTML = addControl(d, true, undefined, hasExtras(d) ? [...sheetExtras] : undefined);
+  refreshSheetAdd(d);
 }
 
 function onAddClick(e, el) {
@@ -1771,6 +1867,7 @@ const TAKEAWAY_STATUS = {
 const statusOf = (o) => (!o.table && !tableNo && TAKEAWAY_STATUS[o.status]) || STATUS[o.status] || STATUS.new;
 
 function syncCartBar() {
+  syncSheetNext();
   const bar = $('#cartbar');
   if (!bar) return;
   const n = cartCount();
@@ -1804,6 +1901,7 @@ function cartHtml() {
       <ul class="cart-lines">${lines.map(({ d, q, size, ex, extras, price }) => `
         <li><span class="cl-name">${vegMark(d)}<span class="cl-txt">${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}${extras?.length ? `<small class="cl-size">${esc(extrasLabel(extras))}</small>` : ''}</span></span>${addControl(d, false, size || undefined, ex)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
+      <button type="button" class="more-items" data-close>+ Add more items</button>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(cartTotal()))}</strong></div>
       <label class="cart-field">Notes for the kitchen <small>(optional)</small>
         <textarea id="order-note" rows="2" maxlength="300" placeholder="Less sugar, no onion, extra hot…">${esc(state.orderNote || '')}</textarea></label>
@@ -1928,6 +2026,7 @@ function waCartHtml(lines) {
       <ul class="cart-lines">${lines.map(({ d, q, size, ex, extras, price }) => `
         <li><span class="cl-name">${vegMark(d)}<span class="cl-txt">${esc(d.name)}${size ? `<small class="cl-size">${esc(size)}</small>` : ''}${extras?.length ? `<small class="cl-size">${esc(extrasLabel(extras))}</small>` : ''}</span></span>${addControl(d, false, size || undefined, ex)}<span class="cl-price">${esc(fmtPrice(price * q))}</span></li>`).join('')}
       </ul>
+      <button type="button" class="more-items" data-close>+ Add more items</button>
       <div class="cart-total"><span>Total</span><strong>${esc(fmtPrice(total))}</strong></div>
       ${w.note ? `<p class="cart-note">${esc(w.note)}</p>` : ''}
       <h3 class="cart-h">Delivery details</h3>

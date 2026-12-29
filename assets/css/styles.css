@@ -422,7 +422,7 @@ body.framed .sheet-panel { max-width: 420px; }
 .sheet-close { position: absolute; top: 14px; right: 14px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; }
 .sheet-close svg { width: 18px; height: 18px; }
 .sheet-scroll { overflow-y: auto; overscroll-behavior: contain; padding-bottom: calc(28px + var(--safe-bottom)); }
-.sheet[data-kind='filters'] .sheet-scroll { padding-bottom: 0; }
+.sheet[data-kind='filters'] .sheet-scroll, .sheet-scroll:has(> .sheet-add:not(:empty)) { padding-bottom: 0; }
 .sheet:not([data-kind='dish']) .sheet-close { background: var(--surface-2); border-color: transparent; }
 .sheet:not([data-kind='dish']) .sheet-grab span { background: var(--surface-3); box-shadow: none; }
 
@@ -602,7 +602,7 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 @media (forced-colors: active) {
-  .chip, .pill, .add, .btn, .cartbar button, .menu-fab, .sheet-panel, .feature, .search, .cat, .social-btn { border: 1px solid CanvasText; }
+  .chip, .pill, .add, .btn, .buy-btn, .next-btn, .cartbar button, .menu-fab, .sheet-panel, .feature, .search, .cat, .social-btn { border: 1px solid CanvasText; }
   :focus-visible { outline: 2px solid Highlight; }
 }
 .sheet-media.no-photo { background: var(--surface-2); }
@@ -659,7 +659,29 @@ body.has-cart .foot { padding-bottom: calc(112px + var(--safe-bottom)); }
 .extra-row .sz-l { font-weight: 600; }
 .extra-row .sz-p { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--muted); }
 .extra-row.out { opacity: .55; cursor: default; }
-.extras + .sizes { margin-top: 10px; }
+.sizes + .extras, .extras + .in-order, .sizes + .in-order { margin-top: 10px; }
+.size-row.pickable { grid-template-columns: auto 1fr auto; min-height: 48px; padding: 6px 14px; cursor: pointer; }
+.size-row.pickable.out { cursor: default; }
+.size-row input { width: 22px; height: 22px; accent-color: var(--primary); margin: 0; }
+.in-order { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.in-order[hidden] { display: none; }
+.in-row { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; min-height: 56px; padding: 8px 14px; border-top: 1px solid var(--line); }
+.in-row:first-of-type { border-top: 0; }
+.in-row .sz-l { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.in-row .sz-l small { display: block; font-weight: 500; font-size: var(--fs-xs); color: var(--muted); }
+.in-row .sz-p { font-weight: 700; font-variant-numeric: tabular-nums; }
+.sheet-buy, .sheet-next { display: flex; gap: 10px; }
+.sheet-next { margin-top: 10px; }
+.sheet-next[hidden] { display: none; }
+.next-btn { flex: 1; min-width: 0; min-height: 46px; padding: 0 10px; border-radius: var(--radius); border: 1.5px solid var(--text); background: var(--surface); color: var(--text); font: inherit; font-weight: 700; font-size: var(--fs-sm); }
+.next-btn.go { background: var(--text); color: var(--surface); }
+.next-btn:active { transform: scale(var(--press-scale)); }
+.more-items { min-height: 44px; margin-top: 4px; padding: 0; color: var(--text); font: inherit; font-weight: 700; font-size: var(--fs-sm); text-decoration: underline; text-underline-offset: 3px; }
+.sheet-buy .qty { height: 54px; border-radius: var(--radius); background: var(--surface); color: var(--text); border-color: var(--line); font-size: var(--fs-md); }
+.sheet-buy .qty button { min-width: 44px; font-size: 20px; }
+.sheet-buy .qty button:disabled { opacity: .35; }
+.buy-btn { flex: 1; min-width: 0; height: 54px; padding: 0 12px; border-radius: var(--radius); background: var(--primary); color: var(--on-primary); font: inherit; font-weight: 700; font-size: var(--fs-md); transition: transform var(--dur-2) var(--ease-out); }
+.buy-btn:active { transform: scale(var(--press-scale)); }
 .cl-size { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); font-weight: 500; }
 
 /* ==========================================================
