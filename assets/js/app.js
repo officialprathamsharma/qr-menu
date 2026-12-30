@@ -828,13 +828,13 @@ function toggleCategory(id, force) {
   pickActive();
 }
 
-function jumpToCategory(hashId) {
+function jumpToCategory(hashId, smooth = true) {
   if (!hashId?.startsWith('cat-')) return;
   const id = hashId.slice(4);
   if (!$(`#cat-${CSS.escape(id)}`)) clearAll(); // in results mode: go back to browsing first
   toggleCategory(id, true);
   const block = $(`#cat-${CSS.escape(id)}`);
-  if (block) scrollTo({ top: scrollY + block.getBoundingClientRect().top - toolbarHeight(), behavior: prefersReduced ? 'auto' : 'smooth' });
+  if (block) scrollTo({ top: scrollY + block.getBoundingClientRect().top - toolbarHeight(), behavior: smooth && !prefersReduced ? 'smooth' : 'auto' });
 }
 
 /* Floating "Menu" button: appears once you scroll past the category overview, opens a category list. */
